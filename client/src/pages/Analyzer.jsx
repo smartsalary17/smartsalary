@@ -4,14 +4,28 @@ import { API_BASE } from '../context/workforceShared';
 import ConfirmModal from '../components/ConfirmModal';
 import { useToast } from '../context/ToastContext'; 
 
+const getAnalyzerHeaders = () => {
+    const token = localStorage.getItem('wf_auth_token');
+    return token ? { Authorization: 'Bearer ' + token } : {};
+};
+
+const fileToBase64 = async (file) => {
+    const bytes = new Uint8Array(await file.arrayBuffer());
+    let binary = '';
+    const chunkSize = 0x8000;
+
+    for (let i = 0; i < bytes.length; i += chunkSize) {
+        binary += String.fromCharCode(...bytes.subarray(i, i + chunkSize));
+    }
+
+    return btoa(binary);
+};
+
 const Analyzer = ({ setPage }) => {
     const [activeTab, setActiveTab] = useState('upload'); // 'upload' | 'paste'
 
     const [text, setText] = useState(() => localStorage.getItem('analyzer_text') || '');
-    const [uploadedFiles, setUploadedFiles] = useState(() => {
-        const saved = localStorage.getItem('analyzer_files');
-        return saved ? JSON.parse(saved) : [];
-    });
+const [uploadedFiles, setUploadedFiles] = useState([]);
     
     const [loading, setLoading] = useState(false);
     const [clearing, setClearing] = useState(false);
@@ -33,89 +47,190 @@ const Analyzer = ({ setPage }) => {
     
     const fileInputRef = useRef(null);
 
-    useEffect(() => {
-        const checkDb = async () => {
-            try {
-                const token = localStorage.getItem('wf_auth_token');
-                const res = await fetch(API_BASE + '/api/analyzer/check', {
-                    headers: { ...(token ? { Authorization: 'Bearer ' + token } : {}) }
-                });
-                if (res.ok) {
-                    const data = await res.json();
-                    setHasDbData(data.hasData);
-                }
-            } catch (err) { console.error(err); }
-        };
-        checkDb();
-    }, []);
+useEffect(() => {
+    let active = true;
+    const headers = getAnalyzerHeaders();
 
-    useEffect(() => {
-        localStorage.setItem('analyzer_text', text);
-        localStorage.setItem('analyzer_files', JSON.stringify(uploadedFiles));
-        if (result) {
-            localStorage.setItem('analyzer_result', JSON.stringify(result));
-        } else {
-            localStorage.removeItem('analyzer_result');
+    const checkDb = async () => {
+        try {
+            const res = await fetch(API_BASE + '/api/analyzer/check', { headers });
+            if (res.ok && active) {
+                const data = await res.json();
+                setHasDbData(data.hasData);
+            }
+        } catch (err) {
+            console.error(err);
         }
-    }, [text, uploadedFiles, result]);
+    };
 
-    const handleFiles = async (e) => {
-        const files = Array.from(e.target.files || []);
-        if (files.length === 0) return;
+    const loadFiles = async () => {
+        try {
+            const res = await fetch(API_BASE + '/api/analyzer/files', { headers });
+            const data = await res.json();
+            if (!res.ok) throw new Error(data.error || 'Failed to load uploaded files.');
+            if (active) setUploadedFiles(data.files || []);
+        } catch (err) {
+            if (active) showToast(err.message || 'Unable to load uploaded files.', 'error');
+        }
+    };
 
-        setResult(null);
-        setError('');
-        
-        const newFiles = await Promise.all(files.map(async (f) => ({
-            name: f.name,
-            text: await f.text()
-        })));
+    checkDb();
+    loadFiles();
 
-        let updatedFiles = [...uploadedFiles];
-        
-        newFiles.forEach(newFile => {
-            const existingIndex = updatedFiles.findIndex(f => f.name === newFile.name);
-            if (existingIndex > -1) {
-                if (updatedFiles[existingIndex].text === newFile.text) {
-                    showToast(`${newFile.name} already exists with the same content.`, 'error');
+    return () => { active = false; };
+}, []);
+
+useEffect(() => {
+    localStorage.setItem('analyzer_text', text);
+
+    if (result) {
+        localStorage.setItem('analyzer_result', JSON.stringify(result));
+    } else {
+        localStorage.removeItem('analyzer_result');
+    }
+}, [text, result]);
+
+useEffect(() => {
+    localStorage.setItem('analyzer_text', text);
+
+    if (result) {
+        localStorage.setItem('analyzer_result', JSON.stringify(result));
+    } else {
+        localStorage.removeItem('analyzer_result');
+    }
+}, [text, result]);
+
+const handleFiles = async (e) => {
+    const files = Array.from(e.target.files || []);
+    if (!files.length) return;
+
+    setResult(null);
+    setError('');
+
+    try {
+        for (const file of files) {
+            if (!file.name.toLowerCase().endsWith('.txt')) {
+                showToast(`${file.name}: Only .txt files are supported.`, 'error');
+                continue;
+            }
+
+            if (!file.size || file.size > 5 * 1024 * 1024) {
+                showToast(`${file.name}: File must be smaller than 5 MB.`, 'error');
+                continue;
+            }
+
+            const existing = uploadedFiles.find(
+                item => item.fileName.toLowerCase() === file.name.toLowerCase()
+            );
+
+            if (existing) {
+                const oldRes = await fetch(
+                    `${API_BASE}/api/analyzer/files/${encodeURIComponent(existing.id)}`,
+                    { headers: getAnalyzerHeaders() }
+                );
+
+                if (!oldRes.ok) throw new Error(`Unable to compare ${file.name}.`);
+
+                const oldText = await oldRes.text();
+                const newText = await file.text();
+
+                if (oldText === newText) {
+                    showToast(`${file.name} already exists with the same content.`, 'info');
+                    continue;
+                }
+            }
+
+            const base64 = await fileToBase64(file);
+            const res = await fetch(API_BASE + '/api/analyzer/files', {
+                method: 'POST',
+                headers: {
+                    ...getAnalyzerHeaders(),
+                    'Content-Type': 'application/json'
+                },
+                body: JSON.stringify({ fileName: file.name, data: base64 })
+            });
+
+            const data = await res.json();
+            if (!res.ok) throw new Error(data.error || `Failed to upload ${file.name}.`);
+
+            if (existing) {
+                const deleteRes = await fetch(
+                    `${API_BASE}/api/analyzer/files/${encodeURIComponent(existing.id)}`,
+                    { method: 'DELETE', headers: getAnalyzerHeaders() }
+                );
+
+                if (!deleteRes.ok) {
+                    showToast(`${file.name} uploaded, but the previous copy could not be removed.`, 'error');
                 } else {
-                    updatedFiles[existingIndex] = newFile;
-                    showToast(`${newFile.name} updated with new content.`, 'success');
+                    showToast(`${file.name} updated with new content.`, 'success');
                 }
             } else {
-                updatedFiles.push(newFile);
-                showToast(`${newFile.name} added.`, 'success');
+                showToast(`${file.name} uploaded successfully.`, 'success');
             }
+        }
+
+        const listRes = await fetch(API_BASE + '/api/analyzer/files', {
+            headers: getAnalyzerHeaders()
         });
+        const listData = await listRes.json();
+        if (!listRes.ok) throw new Error(listData.error || 'Failed to refresh files.');
 
-        setUploadedFiles(updatedFiles);
+        setUploadedFiles(listData.files || []);
+    } catch (err) {
+        showToast(err.message || 'File upload failed.', 'error');
+    } finally {
         if (fileInputRef.current) fileInputRef.current.value = '';
-    };
+    }
+};
 
-    const removeFile = (name) => {
-        const updated = uploadedFiles.filter(f => f.name !== name);
-        setUploadedFiles(updated);
+const removeFile = async (file) => {
+    try {
+        const res = await fetch(
+            `${API_BASE}/api/analyzer/files/${encodeURIComponent(file.id)}`,
+            { method: 'DELETE', headers: getAnalyzerHeaders() }
+        );
+
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.error || 'Failed to remove file.');
+
+        setUploadedFiles(prev => prev.filter(item => item.id !== file.id));
         setResult(null);
-        showToast(`${name} removed.`, 'info');
-    };
+        showToast(`${file.fileName} removed.`, 'info');
+    } catch (err) {
+        showToast(err.message || 'Unable to remove file.', 'error');
+    }
+};
 
-    const downloadFile = (file) => {
-        const blob = new Blob([file.text], { type: 'text/plain;charset=utf-8' });
+const downloadFile = async (file) => {
+    try {
+        const res = await fetch(
+            `${API_BASE}/api/analyzer/files/${encodeURIComponent(file.id)}`,
+            { headers: getAnalyzerHeaders() }
+        );
+
+        if (!res.ok) {
+            const data = await res.json();
+            throw new Error(data.error || 'Download failed.');
+        }
+
+        const blob = await res.blob();
         const url = URL.createObjectURL(blob);
         const link = document.createElement('a');
         link.href = url;
-        link.download = file.name;
+        link.download = file.fileName;
         document.body.appendChild(link);
         link.click();
         link.remove();
-        window.setTimeout(() => URL.revokeObjectURL(url), 0);
-    };
+        window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+    } catch (err) {
+        showToast(err.message || 'Unable to download file.', 'error');
+    }
+};
 
     const clearUpload = () => {
         setUploadedFiles([]);
         setResult(null);
         setError('');
-        localStorage.removeItem('analyzer_files');
         if (fileInputRef.current) fileInputRef.current.value = '';
         showToast('Uploaded files cleared.', 'info');
     };
@@ -133,64 +248,108 @@ const Analyzer = ({ setPage }) => {
         setText('');
         setResult(null);
         setError('');
-        localStorage.removeItem('analyzer_files');
         localStorage.removeItem('analyzer_text');
         localStorage.removeItem('analyzer_result');
         if (fileInputRef.current) fileInputRef.current.value = '';
         showToast('All files and text cleared.', 'info');
     };
 
-    const handleClearDatabase = async () => {
-        setClearing(true);
-        try {
-            const token = localStorage.getItem('wf_auth_token');
-            const res = await fetch(API_BASE + '/api/analyzer', {
-                method: 'DELETE',
-                headers: { ...(token ? { Authorization: 'Bearer ' + token } : {}) }
-            });
-            const data = await res.json();
-            if (!res.ok) throw new Error(data.error || 'Clear failed.');
-            
-            showToast(`Deleted ${data.deletedAttendance} attendance and ${data.deletedPenalty} penalty rows.`, 'success');
-            clearAll(); 
-            setHasDbData(false);
-        } catch (err) {
-            showToast(err.message || 'Failed to clear data.', 'error');
-        } finally {
-            setClearing(false);
-        }
-    };
+const handleClearDatabase = async () => {
+    setClearing(true);
 
-    const handleAnalyze = async () => {
-        const contentToAnalyze = activeTab === 'upload'
-            ? uploadedFiles.map(f => f.text).join('\n\n')
-            : text;
-        
-        if (!contentToAnalyze.trim()) { 
-            setError(activeTab === 'upload' ? 'Please upload at least one file.' : 'Please paste WhatsApp text.');
-            return; 
-        }
-        
-        setLoading(true); setError(''); setResult(null);
-        try {
-            const token = localStorage.getItem('wf_auth_token');
-            const res = await fetch(API_BASE + '/api/analyzer', {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json', ...(token ? { Authorization: 'Bearer ' + token } : {}) },
-                body: JSON.stringify({ text: contentToAnalyze, type: 'whatsapp' })
+    try {
+        const res = await fetch(API_BASE + '/api/analyzer', {
+            method: 'DELETE',
+            headers: getAnalyzerHeaders()
+        });
+
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.error || 'Clear failed.');
+
+        const fileRes = await fetch(API_BASE + '/api/analyzer/files', {
+            method: 'DELETE',
+            headers: getAnalyzerHeaders()
+        });
+
+        const fileData = await fileRes.json();
+
+        if (!fileRes.ok) {
+            const listRes = await fetch(API_BASE + '/api/analyzer/files', {
+                headers: getAnalyzerHeaders()
             });
-            const data = await res.json();
-            if (!res.ok) throw new Error(data.error || 'HTTP ' + res.status);
-            setResult(data);
-            setHasDbData(true);
-            showToast('Analysis completed and saved to Database!', 'success');
-        } catch (err) {
-            setError(err.message || 'Analysis failed.');
-            showToast('Analysis failed. Please check the data.', 'error');
-        } finally {
-            setLoading(false);
+            const listData = await listRes.json();
+            if (listRes.ok) setUploadedFiles(listData.files || []);
+
+            setHasDbData(false);
+            throw new Error('Attendance and penalty data were deleted, but some uploaded files could not be cleared.');
         }
-    };
+
+        clearAll();
+        setHasDbData(false);
+
+        showToast(
+            `Deleted ${data.deletedAttendance} attendance, ${data.deletedPenalty} penalty rows and ${fileData.deletedCount} uploaded files.`,
+            'success'
+        );
+    } catch (err) {
+        showToast(err.message || 'Failed to clear data.', 'error');
+    } finally {
+        setClearing(false);
+    }
+};
+
+const handleAnalyze = async () => {
+    setLoading(true);
+    setError('');
+    setResult(null);
+
+    try {
+        let contentToAnalyze = text;
+
+        if (activeTab === 'upload') {
+            if (!uploadedFiles.length) {
+                throw new Error('Please upload at least one file.');
+            }
+
+            const fileContents = await Promise.all(uploadedFiles.map(async file => {
+                const res = await fetch(
+                    `${API_BASE}/api/analyzer/files/${encodeURIComponent(file.id)}`,
+                    { headers: getAnalyzerHeaders() }
+                );
+
+                if (!res.ok) throw new Error(`Unable to read ${file.fileName}.`);
+                return res.text();
+            }));
+
+            contentToAnalyze = fileContents.join('\n\n');
+        }
+
+        if (!contentToAnalyze.trim()) {
+            throw new Error('Please provide WhatsApp text to analyze.');
+        }
+
+        const res = await fetch(API_BASE + '/api/analyzer', {
+            method: 'POST',
+            headers: {
+                ...getAnalyzerHeaders(),
+                'Content-Type': 'application/json'
+            },
+            body: JSON.stringify({ text: contentToAnalyze, type: 'whatsapp' })
+        });
+
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.error || 'HTTP ' + res.status);
+
+        setResult(data);
+        setHasDbData(true);
+        showToast('Analysis completed and saved to Database!', 'success');
+    } catch (err) {
+        setError(err.message || 'Analysis failed.');
+        showToast(err.message || 'Analysis failed. Please check the data.', 'error');
+    } finally {
+        setLoading(false);
+    }
+};
 
     const hasContent = activeTab === 'upload' ? uploadedFiles.length > 0 : text.trim().length > 0;
 
@@ -305,7 +464,7 @@ const Analyzer = ({ setPage }) => {
         }}>
             {uploadedFiles.map((file, index) => (
                 <div
-                    key={file.name}
+                    key={file.id}
                     style={{
                         display: 'flex',
                         alignItems: 'center',
@@ -339,8 +498,8 @@ const Analyzer = ({ setPage }) => {
                             overflow: 'hidden',
                             textOverflow: 'ellipsis',
                             whiteSpace: 'nowrap'
-                        }} title={file.name}>
-                            {file.name}
+                        }} title={file.fileName}>
+                            {file.fileName}
                         </p>
                         <div style={{
                             display: 'flex',
@@ -360,10 +519,10 @@ const Analyzer = ({ setPage }) => {
                         </div>
                     </div>
 
-                    {/* <button
+                    <button
                         onClick={() => downloadFile(file)}
-                        title={`Download ${file.name}`}
-                        aria-label={`Download ${file.name}`}
+                        title={`Download ${file.fileName}`}
+                        aria-label={`Download ${file.fileName}`}
                         style={{
                             width: '36px',
                             height: '36px',
@@ -380,21 +539,21 @@ const Analyzer = ({ setPage }) => {
                         }}
                     >
                         <Download size={17} />
-                    </button> */}
+                    </button>
 
 <button
     onClick={() => setConfirmAction({
-        isOpen: true, 
-        title: 'Remove File?', 
-        message: `Are you sure you want to remove "${file.name}" from the list?`, 
+        isOpen: true,
+        title: 'Remove File?',
+        message: `Are you sure you want to remove "${file.fileName}" from shared storage?`,
         confirmText: 'Yes, Remove',
-        onConfirm: () => { 
-            removeFile(file.name); 
-            setConfirmAction(prev => ({ ...prev, isOpen: false })); 
+        onConfirm: async () => {
+            setConfirmAction(prev => ({ ...prev, isOpen: false }));
+            await removeFile(file);
         }
     })}
-    title={`Remove ${file.name}`}
-    aria-label={`Remove ${file.name}`}
+    title={`Remove ${file.fileName}`}
+    aria-label={`Remove ${file.fileName}`}
     style={{
         width: '36px',
         height: '36px',
@@ -540,7 +699,7 @@ const Analyzer = ({ setPage }) => {
             <ConfirmModal
                 isOpen={showClearModal}
                 title="Delete Data?"
-                message="This will delete all WhatsApp-analyzed attendance and penalty data from the database (biometric data is not affected) and clear the saved files and text on this page. Continue?"
+                message="This will delete all WhatsApp-analyzed attendance and penalty data (biometric data is not affected), remove all shared uploaded files, and clear the pasted text on this page. Continue?"
                 confirmText="Yes, Delete Data"
                 onConfirm={() => {
                     setShowClearModal(false);

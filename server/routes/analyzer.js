@@ -12,6 +12,37 @@ const { parsePenalty } = require('../parsers/penaltyParser');
 const { normalizeDateSequence, createNameResolver } = require('../parsers/attendanceUtils');
 
 const router = express.Router();
+const mongoose = require('mongoose');
+const crypto = require('crypto');
+const AnalyzerFile = require('../models/AnalyzerFile');
+const { mockAnalyzerFiles } = require('../config/mockStore');
+
+const MAX_ANALYZER_FILE_SIZE = 5 * 1024 * 1024;
+
+function sanitizeAnalyzerFileName(name) {
+    return String(name || 'upload.txt')
+        .replace(/[\\/\r\n"]/g, '_')
+        .trim()
+        .slice(0, 180) || 'upload.txt';
+}
+
+function sendAnalyzerFile(res, file) {
+    const data = Buffer.isBuffer(file.data)
+        ? file.data
+        : Buffer.from(file.data || []);
+
+    const fileName = sanitizeAnalyzerFileName(file.fileName);
+    const fallbackName = fileName.replace(/[^\x20-\x7E]/g, '_');
+
+    res.set({
+        'Content-Type': 'text/plain; charset=utf-8',
+        'Content-Length': data.length,
+        'Content-Disposition': `attachment; filename="${fallbackName}"; filename*=UTF-8''${encodeURIComponent(fileName)}`,
+        'X-Content-Type-Options': 'nosniff'
+    });
+
+    return res.end(data);
+}
 
 async function bulkUpsertAttendance(records) {
     if (!records.length) return 0;
@@ -133,6 +164,191 @@ async function bulkReplacePenalty(records) {
 function escapeRegex(s) {
     return String(s).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
+
+// Upload original Analyzer file
+router.post('/files', async (req, res, next) => {
+    try {
+        const { fileName, data } = req.body || {};
+        const safeName = sanitizeAnalyzerFileName(fileName);
+
+        if (!safeName.toLowerCase().endsWith('.txt')) {
+            return res.status(400).json({ error: 'Only .txt files are supported.' });
+        }
+
+        if (typeof data !== 'string' || !data || !/^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/.test(data)) {
+            return res.status(400).json({ error: 'Invalid file data.' });
+        }
+
+        if (data.length > Math.ceil(MAX_ANALYZER_FILE_SIZE / 3) * 4) {
+            return res.status(413).json({ error: 'File must be smaller than 5 MB.' });
+        }
+
+        const buffer = Buffer.from(data, 'base64');
+
+        if (!buffer.length || buffer.length > MAX_ANALYZER_FILE_SIZE || buffer.toString('base64') !== data) {
+            return res.status(400).json({ error: 'Invalid file size or data.' });
+        }
+
+        const fileData = {
+            fileName: safeName,
+            mimeType: 'text/plain',
+            size: buffer.length,
+            data: buffer
+        };
+
+        if (shouldUseMockStore()) {
+            const id = crypto.randomUUID();
+            mockAnalyzerFiles.set(id, {
+                _id: id,
+                ...fileData,
+                createdAt: new Date()
+            });
+
+            return res.status(201).json({
+                success: true,
+                file: {
+                    id,
+                    fileName: safeName,
+                    size: buffer.length,
+                    createdAt: mockAnalyzerFiles.get(id).createdAt
+                }
+            });
+        }
+
+        if (!(await ensurePersistentStore())) {
+            return await respondStorageUnavailable(res);
+        }
+
+        const saved = await AnalyzerFile.create(fileData);
+
+        return res.status(201).json({
+            success: true,
+            file: {
+                id: saved._id,
+                fileName: saved.fileName,
+                size: saved.size,
+                createdAt: saved.createdAt
+            }
+        });
+    } catch (e) {
+        next(e);
+    }
+});
+
+// List uploaded original files
+router.get('/files', async (req, res, next) => {
+    try {
+        if (shouldUseMockStore()) {
+            const files = [...mockAnalyzerFiles.values()]
+                .sort((a, b) => new Date(b.createdAt) - new Date(a.createdAt))
+                .map(file => ({
+                    id: file._id,
+                    fileName: file.fileName,
+                    size: file.size,
+                    createdAt: file.createdAt
+                }));
+
+            return res.json({ files });
+        }
+
+        if (!(await ensurePersistentStore())) {
+            return await respondStorageUnavailable(res);
+        }
+
+        const files = await AnalyzerFile.find()
+            .select('fileName size createdAt')
+            .sort({ createdAt: -1 })
+            .lean();
+
+        return res.json({
+            files: files.map(file => ({
+                id: String(file._id),
+                fileName: file.fileName,
+                size: file.size,
+                createdAt: file.createdAt
+            }))
+        });
+    } catch (e) {
+        next(e);
+    }
+});
+
+// Download original file
+router.get('/files/:id', async (req, res, next) => {
+    try {
+        const { id } = req.params;
+
+        if (shouldUseMockStore()) {
+            const file = mockAnalyzerFiles.get(id);
+            if (!file) return res.status(404).json({ error: 'File not found.' });
+            return sendAnalyzerFile(res, file);
+        }
+
+        if (!mongoose.Types.ObjectId.isValid(id)) {
+            return res.status(400).json({ error: 'Invalid file ID.' });
+        }
+
+        if (!(await ensurePersistentStore())) {
+            return await respondStorageUnavailable(res);
+        }
+
+        const file = await AnalyzerFile.findById(id).select('+data');
+
+        if (!file) return res.status(404).json({ error: 'File not found.' });
+
+        return sendAnalyzerFile(res, file);
+    } catch (e) {
+        next(e);
+    }
+});
+
+// Delete all uploaded Analyzer files
+router.delete('/files', async (req, res, next) => {
+    try {
+        if (shouldUseMockStore()) {
+            const deletedCount = mockAnalyzerFiles.size;
+            mockAnalyzerFiles.clear();
+            return res.json({ success: true, deletedCount });
+        }
+
+        if (!(await ensurePersistentStore())) {
+            return await respondStorageUnavailable(res);
+        }
+
+        const result = await AnalyzerFile.deleteMany({});
+        return res.json({ success: true, deletedCount: result.deletedCount || 0 });
+    } catch (e) {
+        next(e);
+    }
+});
+// Delete one uploaded original file
+router.delete('/files/:id', async (req, res, next) => {
+    try {
+        const { id } = req.params;
+
+        if (shouldUseMockStore()) {
+            const deleted = mockAnalyzerFiles.delete(id);
+            if (!deleted) return res.status(404).json({ error: 'File not found.' });
+            return res.json({ success: true });
+        }
+
+        if (!mongoose.Types.ObjectId.isValid(id)) {
+            return res.status(400).json({ error: 'Invalid file ID.' });
+        }
+
+        if (!(await ensurePersistentStore())) {
+            return await respondStorageUnavailable(res);
+        }
+
+        const deleted = await AnalyzerFile.findByIdAndDelete(id);
+
+        if (!deleted) return res.status(404).json({ error: 'File not found.' });
+
+        return res.json({ success: true });
+    } catch (e) {
+        next(e);
+    }
+});
 
 router.post('/', async (req, res, next) => {
     try {
