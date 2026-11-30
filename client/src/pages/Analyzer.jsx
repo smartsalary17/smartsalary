@@ -26,6 +26,7 @@ const Analyzer = ({ setPage }) => {
 
     const [text, setText] = useState(() => localStorage.getItem('analyzer_text') || '');
 const [uploadedFiles, setUploadedFiles] = useState([]);
+const [uploading, setUploading] = useState(false);
     
     const [loading, setLoading] = useState(false);
     const [clearing, setClearing] = useState(false);
@@ -110,7 +111,7 @@ const handleFiles = async (e) => {
 
     setResult(null);
     setError('');
-
+    setUploading(true);
     try {
         for (const file of files) {
             if (!file.name.toLowerCase().endsWith('.txt')) {
@@ -183,6 +184,7 @@ const handleFiles = async (e) => {
     } catch (err) {
         showToast(err.message || 'File upload failed.', 'error');
     } finally {
+        setUploading(false);
         if (fileInputRef.current) fileInputRef.current.value = '';
     }
 };
@@ -427,11 +429,15 @@ const handleAnalyze = async () => {
                                 padding: '3rem 2rem', textAlign: 'center', background: 'var(--bg-secondary)', transition: 'all 0.2s'
                             }}>
                                 <div style={{ width: '64px', height: '64px', background: 'rgba(59, 130, 246, 0.1)', borderRadius: '50%', display: 'flex', alignItems: 'center', justifyContent: 'center', margin: '0 auto 1rem auto' }}>
-                                    <Upload size={32} style={{ color: 'var(--primary)' }} />
+                                    {uploading ? (
+    <Loader2 size={32} className="animate-spin" style={{ color: 'var(--primary)' }} />
+) : (
+    <Upload size={32} style={{ color: 'var(--primary)' }} />
+)}
                                 </div>
-                                <h3 style={{ margin: '0 0 0.5rem 0', fontSize: '1.1rem', color: 'var(--text-primary)' }}>Click or drag files to upload</h3>
+                                <h3 style={{ margin: '0 0 0.5rem 0', fontSize: '1.1rem', color: 'var(--text-primary)' }}>{uploading ? 'Uploading files...' : 'Click or drag files to upload'}</h3>
                                 <p style={{ color: 'var(--text-secondary)', fontSize: '0.9rem', margin: 0 }}>Supports .txt files (Multiple allowed)</p>
-                                <input ref={fileInputRef} type="file" accept=".txt" multiple onChange={handleFiles} style={{ position: 'absolute', inset: 0, opacity: 0, cursor: 'pointer' }} />
+                                <input ref={fileInputRef} type="file" accept=".txt" multiple onChange={handleFiles} disabled={uploading} style={{ position: 'absolute', inset: 0, opacity: 0, cursor: uploading ? 'not-allowed' : 'pointer' }} />
                             </div>
 
 {/* Modern Uploaded Files List */}
