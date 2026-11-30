@@ -204,6 +204,7 @@ router.post('/files', async (req, res, next) => {
                 createdAt: new Date()
             });
 
+            req.app.get('io').emit('state_changed', { type: 'analyzer_files' });
             return res.status(201).json({
                 success: true,
                 file: {
@@ -221,6 +222,7 @@ router.post('/files', async (req, res, next) => {
 
         const saved = await AnalyzerFile.create(fileData);
 
+        req.app.get('io').emit('state_changed', { type: 'analyzer_files' });
         return res.status(201).json({
             success: true,
             file: {
@@ -308,6 +310,7 @@ router.delete('/files', async (req, res, next) => {
         if (shouldUseMockStore()) {
             const deletedCount = mockAnalyzerFiles.size;
             mockAnalyzerFiles.clear();
+            req.app.get('io').emit('state_changed', { type: 'analyzer_files' });
             return res.json({ success: true, deletedCount });
         }
 
@@ -316,6 +319,7 @@ router.delete('/files', async (req, res, next) => {
         }
 
         const result = await AnalyzerFile.deleteMany({});
+        req.app.get('io').emit('state_changed', { type: 'analyzer_files' });
         return res.json({ success: true, deletedCount: result.deletedCount || 0 });
     } catch (e) {
         next(e);
@@ -329,6 +333,7 @@ router.delete('/files/:id', async (req, res, next) => {
         if (shouldUseMockStore()) {
             const deleted = mockAnalyzerFiles.delete(id);
             if (!deleted) return res.status(404).json({ error: 'File not found.' });
+            req.app.get('io').emit('state_changed', { type: 'analyzer_files' });
             return res.json({ success: true });
         }
 
@@ -344,6 +349,7 @@ router.delete('/files/:id', async (req, res, next) => {
 
         if (!deleted) return res.status(404).json({ error: 'File not found.' });
 
+        req.app.get('io').emit('state_changed', { type: 'analyzer_files' });
         return res.json({ success: true });
     } catch (e) {
         next(e);

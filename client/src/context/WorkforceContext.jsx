@@ -315,6 +315,9 @@ export const WorkforceProvider = ({ children }) => {
         }
     }, [applyServerSnapshot, captureSyncError, fetchLegacySnapshot, hasPendingSync, markPendingSync, syncLocalCacheToServer, clearPendingSync, employees]);
 
+    const refreshDataRef = useRef(refreshData);
+    refreshDataRef.current = refreshData;
+
     useEffect(() => {
         if (!token) {
             setLoading(false);
@@ -325,9 +328,11 @@ export const WorkforceProvider = ({ children }) => {
 
         const newSocket = io(API_BASE);
 
-        newSocket.on('state_changed', (data) => {
-            // console.log('Live update received:', data);
-            refreshData();
+        newSocket.on('state_changed', event => {
+            refreshDataRef.current();
+            if (event?.type === 'analyzer_files' && typeof window !== 'undefined') {
+                window.dispatchEvent(new Event('analyzer-files-updated'));
+            }
         });
 
         return () => newSocket.close();

@@ -76,9 +76,13 @@ useEffect(() => {
 
     checkDb();
     loadFiles();
+    window.addEventListener('analyzer-files-updated', loadFiles);
 
-    return () => { active = false; };
-}, []);
+    return () => {
+        active = false;
+        window.removeEventListener('analyzer-files-updated', loadFiles);
+    };
+}, [showToast]);
 
 useEffect(() => {
     localStorage.setItem('analyzer_text', text);
@@ -519,7 +523,7 @@ const handleAnalyze = async () => {
                         </div>
                     </div>
 
-                    {/* <button
+                    <button
                         onClick={() => downloadFile(file)}
                         title={`Download ${file.fileName}`}
                         aria-label={`Download ${file.fileName}`}
@@ -539,7 +543,7 @@ const handleAnalyze = async () => {
                         }}
                     >
                         <Download size={17} />
-                    </button> */}
+                    </button>
 
 <button
     onClick={() => setConfirmAction({
