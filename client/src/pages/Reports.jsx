@@ -1,7 +1,24 @@
 ﻿import React, { useState, useEffect, useMemo, useRef } from 'react';
-import { Loader2, Table, CalendarCheck, FileText, CalendarDays, ChevronLeft, ChevronRight, Search } from 'lucide-react';
-import { API_BASE, MONTHS } from '../context/workforceShared';
+import { Loader2, Table, CalendarCheck, FileText, CalendarDays, ChevronLeft, ChevronRight, Search, Download } from 'lucide-react';
+import html2canvas from 'html2canvas';
+import jsPDF from 'jspdf';
+import autoTable from 'jspdf-autotable';
+import { API_BASE, MONTHS, useWorkforce } from '../context/workforceShared';
 import AttendanceReport from './AttendanceReport';
+import { useToast } from '../context/ToastContext';
+
+const DEFAULT_TIME_ZONES = [
+    { start: '02:15', end: '02:45' },
+    { start: '05:00', end: '05:15' },
+    { start: '05:15', end: '06:30' }
+];
+
+const toMinutes = (time) => {
+    const [hours, minutes] = String(time || '').split(':').map(Number);
+    return Number.isFinite(hours) && Number.isFinite(minutes)
+        ? hours * 60 + minutes
+        : -1;
+};
 
 function transformBiometric(attendanceMap, employees) {
     const records = [];
@@ -34,6 +51,8 @@ function transformBiometric(attendanceMap, employees) {
 }
 
 const Reports = () => {
+    const { rules, saveSummaryTimeZones } = useWorkforce();
+    const { showToast } = useToast();
     const now = new Date();
     const [source, setSource] = useState(() => localStorage.getItem('default_report_source') || 'biometric');
     const [tab, setTab] = useState('daily');
@@ -51,8 +70,40 @@ const Reports = () => {
     
     // Ported states from PdfSummaryReport
     const [selectedSummaryDates, setSelectedSummaryDates] = useState([]);
-    const [timeZones, setTimeZones] = useState([{ start: '02:15', end: '02:45' }, { start: '05:00', end: '05:15' }, { start: '05:15', end: '06:30' }]);
+    const [selectedSummaryEmployeeIds, setSelectedSummaryEmployeeIds] = useState([]);
+    const [exportingSummaryImage, setExportingSummaryImage] = useState(false);
+    const selectAllSummaryRef = useRef(null);
+    const summaryImageRef = useRef(null);
+    const [timeZones, setTimeZones] = useState(() => (
+        Array.isArray(rules.summaryTimeZones) && rules.summaryTimeZones.length === 3
+            ? rules.summaryTimeZones
+            : DEFAULT_TIME_ZONES
+    ));
     const isFirstLoad = useRef(true);
+
+    useEffect(() => {
+        if (Array.isArray(rules.summaryTimeZones) && rules.summaryTimeZones.length === 3) {
+            setTimeZones(rules.summaryTimeZones);
+        }
+    }, [rules.summaryTimeZones]);
+
+    const updateTimeZone = async (zoneIndex, field, value) => {
+        const nextTimeZones = timeZones.map((zone, index) => (
+            index === zoneIndex ? { ...zone, [field]: value } : zone
+        ));
+        setTimeZones(nextTimeZones);
+
+        try {
+            await saveSummaryTimeZones(nextTimeZones);
+        } catch (error) {
+            setTimeZones(
+                Array.isArray(rules.summaryTimeZones) && rules.summaryTimeZones.length === 3
+                    ? rules.summaryTimeZones
+                    : DEFAULT_TIME_ZONES
+            );
+            showToast(error.message || 'Unable to save summary time ranges.', 'error');
+        }
+    };
 
     const deduplicatedAttRecords = useMemo(() => {
         const map = new Map();
@@ -300,7 +351,7 @@ const Reports = () => {
         const filtered = deduplicatedAttRecords.filter(r => r.date === selectedDate);
         if (!search.trim()) return filtered;
         return filtered.filter(r => r.name.toLowerCase().includes(search.toLowerCase()));
-    }, [attRecords, selectedDate, search]);
+    }, [deduplicatedAttRecords, selectedDate, search]);
 
     const dailySummary = useMemo(() => ({
         total: dailyData.length,
@@ -310,27 +361,164 @@ const Reports = () => {
         permission: dailyData.filter(r => r.permission && r.permission !== '-').length
     }), [dailyData]);
 
-    const summaryData = useMemo(() => {
+    const summaryRows = useMemo(() => {
         const map = new Map();
-        for (const emp of employees) {
-            map.set(String(emp.id), { name: emp.name, empId: emp.id, present: 0, halfDay: 0, weekOff: 0, permission: 0, penalty: 0 });
+        const baseEmployees = source === 'biometric' ? employees : dropdownEmployees;
+        for (const employee of baseEmployees) {
+            const key = String(employee.id);
+            map.set(key, {
+                key,
+                name: employee.name,
+                empId: source === 'whatsapp' && !employee.isMapped ? '-' : employee.id,
+                c1: 0,
+                c2: 0,
+                c3: 0
+            });
         }
-        for (const rec of deduplicatedAttRecords) {
-            const key = rec.employeeId ? String(rec.employeeId) : ('name:' + rec.name);
-            const existing = map.get(key) || { name: rec.name, empId: rec.employeeId || '-', present: 0, halfDay: 0, weekOff: 0, permission: 0, penalty: 0 };
-            if (['present', 'late'].includes(rec.status)) existing.present++;
-            if (rec.halfDay === 'Yes') existing.halfDay++;
-            if (rec.weekOff === 'Yes') existing.weekOff++;
-            if (rec.permission && rec.permission !== '-') existing.permission++;
-            map.set(key, existing);
+
+        for (const record of deduplicatedAttRecords) {
+            if (!selectedSummaryDates.includes(record.date)) continue;
+
+            const isUnmapped = !record.employeeId || String(record.employeeId).startsWith('unmapped_');
+            const key = isUnmapped ? record.name : String(record.employeeId);
+            const row = map.get(key) || {
+                key,
+                name: record.name,
+                empId: isUnmapped ? '-' : record.employeeId,
+                c1: 0,
+                c2: 0,
+                c3: 0
+            };
+            const checkInMinutes = toMinutes(record.checkIn);
+            if (checkInMinutes >= toMinutes(timeZones[0].start) && checkInMinutes <= toMinutes(timeZones[0].end)) row.c1++;
+            if (checkInMinutes >= toMinutes(timeZones[1].start) && checkInMinutes <= toMinutes(timeZones[1].end)) row.c2++;
+            if (checkInMinutes >= toMinutes(timeZones[2].start) && checkInMinutes <= toMinutes(timeZones[2].end)) row.c3++;
+            map.set(key, row);
         }
-        for (const p of penRecords) {
-            const key = p.employeeId ? String(p.employeeId) : ('name:' + p.name);
-            const s = map.get(key);
-            if (s) s.penalty += Number(p.penalty || 0);
+
+        return Array.from(map.values())
+            .sort((a, b) => {
+                if (a.empId === '-' && b.empId !== '-') return 1;
+                if (b.empId === '-' && a.empId !== '-') return -1;
+                return String(a.empId).localeCompare(String(b.empId), undefined, { numeric: true });
+            });
+    }, [source, employees, dropdownEmployees, deduplicatedAttRecords, selectedSummaryDates, timeZones]);
+
+    useEffect(() => {
+        setSelectedSummaryEmployeeIds(current => current.filter(id => (
+            summaryRows.some(row => row.key === id)
+        )));
+    }, [summaryRows]);
+
+    const selectedSummaryRows = useMemo(() => (
+        summaryRows.filter(row => selectedSummaryEmployeeIds.includes(row.key))
+    ), [selectedSummaryEmployeeIds, summaryRows]);
+
+    const allSummaryRowsSelected = summaryRows.length > 0 &&
+        selectedSummaryRows.length === summaryRows.length;
+
+    useEffect(() => {
+        if (selectAllSummaryRef.current) {
+            selectAllSummaryRef.current.indeterminate = (
+                selectedSummaryRows.length > 0 &&
+                selectedSummaryRows.length < summaryRows.length
+            );
         }
-        return Array.from(map.values()).sort((a, b) => a.name.localeCompare(b.name));
-    }, [attRecords, penRecords, employees]);
+    }, [selectedSummaryRows.length, summaryRows.length]);
+
+    const toggleAllSummaryEmployees = () => {
+        setSelectedSummaryEmployeeIds(allSummaryRowsSelected
+            ? []
+            : summaryRows.map(row => row.key));
+    };
+
+    const toggleSummaryEmployee = (employeeId) => {
+        setSelectedSummaryEmployeeIds(current => current.includes(employeeId)
+            ? current.filter(id => id !== employeeId)
+            : [...current, employeeId]);
+    };
+
+    const downloadSummaryPdf = () => {
+        if (!selectedSummaryEmployeeIds.length) {
+            showToast('Select at least one employee in the summary table before downloading the PDF.', 'error');
+            return;
+        }
+        if (!selectedSummaryDates.length) {
+            showToast('Select at least one date before downloading the summary PDF.', 'error');
+            return;
+        }
+        if (!selectedSummaryRows.length) {
+            showToast('No summary data is available for this employee and date selection.', 'error');
+            return;
+        }
+
+        const selectedNames = selectedSummaryRows.map(row => row.name);
+        const doc = new jsPDF('l', 'mm', 'a4');
+        doc.setFontSize(16);
+        doc.text('Attendance Summary', 148, 14, { align: 'center' });
+        doc.setFontSize(10);
+        const employeeLines = doc.splitTextToSize(`Employees: ${selectedNames.join(', ')}`, 268);
+        doc.text(employeeLines, 14, 23);
+        const selectedDateLines = doc.splitTextToSize(
+            `Selected Dates: ${selectedSummaryDates.map(date => date.split('-').reverse().join('/')).join(', ')}`,
+            268
+        );
+        doc.text(selectedDateLines, 14, 23 + employeeLines.length * 5);
+
+        autoTable(doc, {
+            startY: 26 + (employeeLines.length + selectedDateLines.length) * 5,
+            head: [[
+                    'S.No',
+                'Emp ID',
+                'Name',
+                    ...timeZones.map((zone, index) => `Zone ${index + 1} (${zone.start}-${zone.end})`)
+            ]],
+                body: selectedSummaryRows.map((row, index) => [
+                    index + 1,
+                row.empId,
+                row.name,
+                row.c1 || 'NIL',
+                row.c2 || 'NIL',
+                row.c3 || 'NIL'
+            ]),
+            styles: { fontSize: 10, cellPadding: 3 },
+            headStyles: { fillColor: [37, 99, 235] }
+        });
+
+        const safeName = selectedNames.length === 1
+            ? selectedNames[0].replace(/[\\/:*?"<>|]/g, '-').trim() || 'employee'
+            : 'selected-employees';
+        doc.save(`attendance-summary-${safeName}-${year}-${String(month).padStart(2, '0')}.pdf`);
+    };
+
+    const downloadSummaryImage = async () => {
+        if (!selectedSummaryRows.length || !selectedSummaryDates.length) {
+            showToast('Select dates and employees before downloading the summary image.', 'error');
+            return;
+        }
+        if (!summaryImageRef.current) {
+            showToast('Summary image could not be prepared.', 'error');
+            return;
+        }
+
+        setExportingSummaryImage(true);
+        try {
+            const canvas = await html2canvas(summaryImageRef.current, {
+                backgroundColor: '#ffffff',
+                scale: 2,
+                useCORS: true
+            });
+            const link = document.createElement('a');
+            link.download = `attendance-summary-${year}-${String(month).padStart(2, '0')}.png`;
+            link.href = canvas.toDataURL('image/png');
+            link.click();
+        } catch (error) {
+            console.error('Unable to create summary image:', error);
+            showToast('Unable to download the summary image.', 'error');
+        } finally {
+            setExportingSummaryImage(false);
+        }
+    };
 
     const tabs = [
         { id: 'daily', label: 'Daily Attendance', icon: CalendarDays },
@@ -474,11 +662,35 @@ const Reports = () => {
                             {timeZones.map((zone, i) => (
                                 <div key={i} style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', marginBottom: '0.5rem' }}>
                                     <span style={{ fontSize: '0.8rem', color: 'var(--text-secondary)' }}>Zone {i + 1}:</span>
-                                    <input type="time" value={zone.start} onChange={e => setTimeZones(prev => prev.map((z, idx) => idx === i ? { ...z, start: e.target.value } : z))} style={{ padding: '0.3rem', width: '100px' }} />
+                                    <input type="time" value={zone.start} onChange={e => updateTimeZone(i, 'start', e.target.value)} style={{ padding: '0.3rem', width: '100px' }} />
                                     <span>-</span>
-                                    <input type="time" value={zone.end} onChange={e => setTimeZones(prev => prev.map((z, idx) => idx === i ? { ...z, end: e.target.value } : z))} style={{ padding: '0.3rem', width: '100px' }} />
+                                    <input type="time" value={zone.end} onChange={e => updateTimeZone(i, 'end', e.target.value)} style={{ padding: '0.3rem', width: '100px' }} />
                                 </div>
                             ))}
+                            <p style={{ margin: '1rem 0 0.75rem', fontSize: '0.82rem', color: 'var(--text-secondary)' }}>
+                                3. Select employees using the checkboxes in the summary table.
+                            </p>
+                            <div style={{ display: 'flex', flexDirection: 'column', gap: '0.5rem' }}>
+                                <button
+                                    type="button"
+                                    className="small-btn primary-btn"
+                                    onClick={downloadSummaryPdf}
+                                    disabled={!selectedSummaryEmployeeIds.length || selectedSummaryDates.length === 0}
+                                    style={{ width: '100%' }}
+                                >
+                                    Download Selected Employee Summary PDF
+                                </button>
+                                <button
+                                    type="button"
+                                    className="small-btn secondary-btn"
+                                    onClick={downloadSummaryImage}
+                                    disabled={exportingSummaryImage || !selectedSummaryEmployeeIds.length || selectedSummaryDates.length === 0}
+                                    style={{ width: '100%' }}
+                                >
+                                    <Download size={16} style={{ marginRight: '6px' }} />
+                                    {exportingSummaryImage ? 'Preparing Image...' : 'Download Summary Image'}
+                                </button>
+                            </div>
                         </div>
 
                         {selectedSummaryDates.length > 0 && (
@@ -493,88 +705,93 @@ const Reports = () => {
                                 <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '0.9rem' }}>
                                     <thead>
                                         <tr>
+                                            <th style={{ padding: '0.5rem', border: '1px solid var(--border-color)', textAlign: 'center' }}>
+                                                <input
+                                                    ref={selectAllSummaryRef}
+                                                    type="checkbox"
+                                                    checked={allSummaryRowsSelected}
+                                                    onChange={toggleAllSummaryEmployees}
+                                                    aria-label="Select all employees for export"
+                                                    style={{ width: 'auto', margin: 0 }}
+                                                />
+                                            </th>
+                                            <th style={{ padding: '0.5rem', border: '1px solid var(--border-color)' }}>S.No</th>
                                             <th style={{ padding: '0.5rem', border: '1px solid var(--border-color)' }}>Emp ID</th>
                                             <th style={{ padding: '0.5rem', border: '1px solid var(--border-color)' }}>Name</th>
                                             <th style={{ padding: '0.5rem', border: '1px solid var(--border-color)', textAlign: 'center' }}>{timeZones[0].start}</th>
                                             <th style={{ padding: '0.5rem', border: '1px solid var(--border-color)', textAlign: 'center' }}>{timeZones[1].start}</th>
                                             <th style={{ padding: '0.5rem', border: '1px solid var(--border-color)', textAlign: 'center' }}>{timeZones[2].start}</th>
-                                            <th style={{ padding: '0.5rem', border: '1px solid var(--border-color)', textAlign: 'center' }}>Permission</th>
-                                            <th style={{ padding: '0.5rem', border: '1px solid var(--border-color)', textAlign: 'center' }}>Half Day</th>
-                                            <th style={{ padding: '0.5rem', border: '1px solid var(--border-color)', textAlign: 'center' }}>Week Off</th>
                                         </tr>
                                     </thead>
                                     <tbody>
-                                        {(() => {
-                                            const map = new Map();
-
-                                            // 1. Prepopulate with all names
-                                            if (source === 'biometric') {
-                                                for (const emp of employees) {
-                                                    map.set(String(emp.id), { name: emp.name, empId: emp.id, c1: 0, c2: 0, c3: 0, perm: 0, hd: 0, wo: 0 });
-                                                }
-                                            } else {
-                                                for (const emp of dropdownEmployees) {
-                                                    map.set(String(emp.id), { name: emp.name, empId: emp.isMapped ? emp.id : '-', c1: 0, c2: 0, c3: 0, perm: 0, hd: 0, wo: 0 });
-                                                }
-                                            }
-
-                                            // 👇 2. ADD THIS: Calculate the counts from records
-                                            for (const r of deduplicatedAttRecords) {
-                                                // Check if the record's date is selected
-                                                if (!selectedSummaryDates.includes(r.date)) continue;
-
-                                                const isUnmapped = !r.employeeId || String(r.employeeId).startsWith('unmapped_');
-                                                const key = isUnmapped ? r.name : String(r.employeeId);
-
-                                                // Get existing data or create new
-                                                let s = map.get(key);
-                                                if (!s) {
-                                                    s = { name: r.name, empId: isUnmapped ? '-' : r.employeeId, c1: 0, c2: 0, c3: 0, perm: 0, hd: 0, wo: 0 };
-                                                }
-
-                                                // Check Time Zones
-                                                if (r.checkIn) {
-                                                    const toMins = (t) => { 
-                                                        if (!t) return -1;
-                                                        const parts = t.split(':');
-                                                        if (parts.length < 2) return -1;
-                                                        return parseInt(parts[0], 10) * 60 + parseInt(parts[1], 10); 
-                                                    };
-                                                    const tm = toMins(r.checkIn);
-                                                    
-                                                    if (tm >= toMins(timeZones[0].start) && tm <= toMins(timeZones[0].end)) s.c1++;
-                                                    if (tm >= toMins(timeZones[1].start) && tm <= toMins(timeZones[1].end)) s.c2++;
-                                                    if (tm >= toMins(timeZones[2].start) && tm <= toMins(timeZones[2].end)) s.c3++;
-                                                }
-
-                                                // Check Permissions, Half Days, Week Offs
-                                                if (r.permission && r.permission !== '-') s.perm++;
-                                                if (r.halfDay === 'Yes') s.hd++;
-                                                if (r.weekOff === 'Yes') s.wo++;
-
-                                                map.set(key, s);
-                                            }
-
-                                            // 3. Sort and Render
-                                            return Array.from(map.values())
-                                                .sort((a, b) => {
-                                                    if (a.empId === '-' && b.empId !== '-') return 1;
-                                                    if (b.empId === '-' && a.empId !== '-') return -1;
-                                                    return String(a.empId).localeCompare(String(b.empId), undefined, { numeric: true });
-                                                })
-                                                .map(row => (
-                                                <tr key={row.empId + row.name}>
+                                        {summaryRows.map((row, index) => (
+                                                <tr key={row.key}>
+                                                    <td style={{ padding: '0.5rem', border: '1px solid var(--border-color)', textAlign: 'center' }}>
+                                                        <input
+                                                            type="checkbox"
+                                                            checked={selectedSummaryEmployeeIds.includes(row.key)}
+                                                            onChange={() => toggleSummaryEmployee(row.key)}
+                                                            aria-label={`Select ${row.name} for the PDF`}
+                                                            style={{ width: 'auto', margin: 0 }}
+                                                        />
+                                                    </td>
+                                                    <td style={{ padding: '0.5rem', border: '1px solid var(--border-color)' }}>{index + 1}</td>
                                                     <td style={{ padding: '0.5rem', border: '1px solid var(--border-color)' }}>{row.empId}</td>
                                                     <td style={{ padding: '0.5rem', border: '1px solid var(--border-color)', fontWeight: 'bold' }}>{row.name}</td>
                                                     <td style={{ padding: '0.5rem', border: '1px solid var(--border-color)', textAlign: 'center' }}>{row.c1 || 'NIL'}</td>
                                                     <td style={{ padding: '0.5rem', border: '1px solid var(--border-color)', textAlign: 'center' }}>{row.c2 || 'NIL'}</td>
                                                     <td style={{ padding: '0.5rem', border: '1px solid var(--border-color)', textAlign: 'center' }}>{row.c3 || 'NIL'}</td>
-                                                    <td style={{ padding: '0.5rem', border: '1px solid var(--border-color)', textAlign: 'center' }}>{row.perm || 'NIL'}</td>
-                                                    <td style={{ padding: '0.5rem', border: '1px solid var(--border-color)', textAlign: 'center' }}>{row.hd || 'NIL'}</td>
-                                                    <td style={{ padding: '0.5rem', border: '1px solid var(--border-color)', textAlign: 'center' }}>{row.wo || 'NIL'}</td>
                                                 </tr>
-                                            ));
-                                        })()}
+                                        ))}
+                                    </tbody>
+                                </table>
+                            </div>
+                        )}
+                        {selectedSummaryRows.length > 0 && selectedSummaryDates.length > 0 && (
+                            <div
+                                ref={summaryImageRef}
+                                style={{
+                                    position: 'fixed',
+                                    left: '-10000px',
+                                    top: 0,
+                                    width: '1200px',
+                                    padding: '40px',
+                                    background: '#ffffff',
+                                    color: '#111827',
+                                    fontFamily: 'Arial, sans-serif'
+                                }}
+                            >
+                                <h2 style={{ margin: '0 0 8px', textAlign: 'center', fontSize: '28px' }}>
+                                    Attendance Summary
+                                </h2>
+                                <p style={{ margin: '0 0 24px', textAlign: 'center', fontSize: '14px' }}>
+                                    Selected Dates: {selectedSummaryDates.map(date => date.split('-').reverse().join('/')).join(', ')}
+                                </p>
+                                <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '16px' }}>
+                                    <thead>
+                                        <tr>
+                                            {[
+                                                'S.No',
+                                                'Emp ID',
+                                                'Name',
+                                                ...timeZones.map((zone, index) => `Zone ${index + 1} (${zone.start}-${zone.end})`)
+                                            ].map(heading => (
+                                                <th key={heading} style={{ border: '1px solid #9ca3af', padding: '12px', background: '#2563eb', color: '#ffffff', textAlign: 'left' }}>
+                                                    {heading}
+                                                </th>
+                                            ))}
+                                        </tr>
+                                    </thead>
+                                    <tbody>
+                                        {selectedSummaryRows.map((row, index) => (
+                                            <tr key={row.key}>
+                                                {[index + 1, row.empId, row.name, row.c1 || 'NIL', row.c2 || 'NIL', row.c3 || 'NIL'].map((value, cellIndex) => (
+                                                    <td key={cellIndex} style={{ border: '1px solid #9ca3af', padding: '12px', color: '#111827' }}>
+                                                        {value}
+                                                    </td>
+                                                ))}
+                                            </tr>
+                                        ))}
                                     </tbody>
                                 </table>
                             </div>

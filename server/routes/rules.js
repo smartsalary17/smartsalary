@@ -4,6 +4,12 @@ const Rules = require('../models/Rules');
 const mockStore = require('../config/mockStore');
 const { shouldUseMockStore, ensurePersistentStore, respondStorageUnavailable } = require('../config/db');
 
+const isValidTime = (value) => {
+    if (typeof value !== 'string' || !/^\d{2}:\d{2}$/.test(value)) return false;
+    const [hours, minutes] = value.split(':').map(Number);
+    return hours < 24 && minutes < 60;
+};
+
 const getRulesConfig = async () => {
     if (shouldUseMockStore()) return mockStore.mockRules;
 
@@ -16,18 +22,56 @@ const getRulesConfig = async () => {
 };
 
 const syncRulesConfig = async (rules = {}) => {
+    const rulesData = { ...rules };
+    delete rulesData.summaryTimeZones;
+
     if (shouldUseMockStore()) {
-        Object.assign(mockStore.mockRules, rules);
+        Object.assign(mockStore.mockRules, rulesData);
         return;
     }
 
     // Strip _id and __v before saving to DB
-    const rulesData = { ...rules };
     delete rulesData._id;
     delete rulesData.__v;
 
     await Rules.findOneAndUpdate({}, rulesData, { upsert: true, new: true });
 };
+
+router.put('/summary-time-zones', async (req, res, next) => {
+    try {
+        const { summaryTimeZones } = req.body;
+        if (
+            !Array.isArray(summaryTimeZones) ||
+            summaryTimeZones.length !== 3 ||
+            summaryTimeZones.some(zone => (
+                !zone ||
+                !isValidTime(zone.start) ||
+                !isValidTime(zone.end)
+            ))
+        ) {
+            return res.status(400).json({
+                error: 'Exactly three time ranges with valid start and end times are required.'
+            });
+        }
+
+        if (!shouldUseMockStore() && !(await ensurePersistentStore())) {
+            return await respondStorageUnavailable(res);
+        }
+
+        if (shouldUseMockStore()) {
+            mockStore.mockRules.summaryTimeZones = summaryTimeZones;
+        } else {
+            await Rules.findOneAndUpdate(
+                {},
+                { $set: { summaryTimeZones } },
+                { upsert: true, new: true, runValidators: true }
+            );
+        }
+
+        req.app.get('io').emit('state_changed', { type: 'rules' });
+        res.json({ success: true, summaryTimeZones });
+    } catch (e) { next(e); }
+});
 
 router.get('/', async (req, res, next) => {
     try {

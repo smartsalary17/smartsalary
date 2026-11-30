@@ -459,7 +459,7 @@ export const WorkforceProvider = ({ children }) => {
 
     const saveRules = async (newRules) => {
         const previousRules = rules;
-        const nextRules = { ...defaultRules, ...newRules };
+        const nextRules = { ...defaultRules, ...rules, ...newRules };
         setRules(nextRules);
         try {
             await axios.post(`${API_BASE}/api/rules`, nextRules);

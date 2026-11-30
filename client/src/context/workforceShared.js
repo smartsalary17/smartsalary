@@ -11,7 +11,17 @@ export const DAYSHORT = ['Su', 'Mo', 'Tu', 'We', 'Th', 'Fr', 'Sa'];
 const configuredApiBase = (import.meta.env.VITE_API_BASE_URL || '').trim();
 
 export const API_BASE = configuredApiBase.replace(/\/+$/, '');
-export const defaultRules = { grace: 10, lateN: 3, lateType: 'halfday', lateFixed: 500 };
+export const defaultRules = {
+  grace: 10,
+  lateN: 3,
+  lateType: 'halfday',
+  lateFixed: 500,
+  summaryTimeZones: [
+    { start: '02:15', end: '02:45' },
+    { start: '05:00', end: '05:15' },
+    { start: '05:15', end: '06:30' }
+  ]
+};
 
 export const useWorkforce = () => useContext(WorkforceContext);
 
