@@ -1,7 +1,11 @@
 const express = require('express');
 const router = express.Router();
+const mongoose = require('mongoose');
 const Employee = require('../models/Employee');
 const EmployeeAsset = require('../models/EmployeeAsset');
+const Attendance = require('../models/Attendance');
+const AttendanceRecord = require('../models/AttendanceRecord');
+const PenaltyRecord = require('../models/PenaltyRecord');
 const mockStore = require('../config/mockStore');
 const { shouldUseMockStore, ensurePersistentStore, respondStorageUnavailable } = require('../config/db');
 const axios = require('axios');
@@ -14,6 +18,24 @@ const PHOTO_MIME_TYPES = new Set(['image/jpeg', 'image/png', 'image/webp']);
 const MAX_ASSET_SIZE = 5 * 1024 * 1024;
 
 const assetKey = (employeeId, type) => `${employeeId}:${type}`;
+const normalizeIdentityValue = (value) => String(value || '').trim().toLowerCase();
+const normalizePhone = (value) => String(value || '').replace(/\D/g, '');
+
+const isSameEmployee = (first, second) => {
+    if (normalizeIdentityValue(first.name) !== normalizeIdentityValue(second.name)) return false;
+
+    const firstPhone = normalizePhone(first.phone);
+    const secondPhone = normalizePhone(second.phone);
+    if (firstPhone && secondPhone) return firstPhone === secondPhone;
+
+    const firstDob = normalizeIdentityValue(first.dob);
+    const secondDob = normalizeIdentityValue(second.dob);
+    return Boolean(
+        firstDob &&
+        firstDob === secondDob &&
+        normalizeIdentityValue(first.joinDate) === normalizeIdentityValue(second.joinDate)
+    );
+};
 
 const sanitizeFileName = (fileName = 'document') => String(fileName)
     .replace(/[\r\n"\\/]/g, '_')
@@ -66,10 +88,18 @@ const syncEmployees = async (employees = []) => {
         const employeeMap = new Map(
             mockStore.mockEmployees.map(emp => [String(emp.id), emp])
         );
+        const previousIds = new Set(
+            mockStore.mockEmployees.flatMap(emp => (emp.previousIds || []).map(String))
+        );
+        const currentIds = new Set(mockStore.mockEmployees.map(emp => String(emp.id)));
 
         employees.forEach(emp => {
             if (emp?.id == null) return;
-            employeeMap.set(String(emp.id), { ...employeeMap.get(String(emp.id)), ...emp });
+            const id = String(emp.id);
+            if (previousIds.has(id) && !currentIds.has(id)) return;
+            const employeeData = { ...emp };
+            delete employeeData.previousIds;
+            employeeMap.set(id, { ...employeeMap.get(id), ...employeeData });
         });
 
         mockStore.mockEmployees = [...employeeMap.values()].sort((a, b) =>
@@ -80,11 +110,30 @@ const syncEmployees = async (employees = []) => {
 
     if (employees.length === 0) return;
 
+    const validEmployees = employees.filter(emp => emp?.id != null);
+    if (validEmployees.length === 0) return;
+
+    const incomingIds = validEmployees.map(emp => String(emp.id));
+    const currentEmployees = await Employee.find({
+        $or: [
+            { id: { $in: incomingIds } },
+            { previousIds: { $in: incomingIds } }
+        ]
+    }).select('id previousIds').lean();
+    const previousIds = new Set(currentEmployees.flatMap(emp => (emp.previousIds || []).map(String)));
+    const currentIds = new Set(currentEmployees.map(emp => String(emp.id)));
+    const employeesToSync = validEmployees.filter(emp => {
+        const id = String(emp.id);
+        return !previousIds.has(id) || currentIds.has(id);
+    });
+    if (employeesToSync.length === 0) return;
+
     await Employee.bulkWrite(
-        employees.filter(emp => emp?.id != null).map(emp => {
+        employeesToSync.map(emp => {
             const employeeData = { ...emp };
             delete employeeData._id;
             delete employeeData.__v;
+            delete employeeData.previousIds;
 
             return {
                 updateOne: {
@@ -457,6 +506,248 @@ router.put('/:id', async (req, res, next) => {
         const { id } = req.params;
         if (!shouldUseMockStore() && !(await ensurePersistentStore())) {
             return await respondStorageUnavailable(res);
+        }
+
+        const newId = String(req.body.id == null ? id : req.body.id).trim();
+        if (!newId) {
+            return res.status(400).json({ error: 'Employee ID is required.' });
+        }
+
+        if (newId !== String(id)) {
+            const updateData = { ...req.body, id: newId };
+            delete updateData._id;
+            delete updateData.__v;
+            delete updateData.previousIds;
+
+            if (shouldUseMockStore()) {
+                const employeeIndex = mockStore.mockEmployees.findIndex(
+                    employee => String(employee.id) === String(id)
+                );
+                if (employeeIndex === -1) {
+                    return res.status(404).json({ error: 'Employee not found.' });
+                }
+                const duplicateIndex = mockStore.mockEmployees.findIndex(
+                    employee => String(employee.id) === newId
+                );
+                const sourceEmployee = mockStore.mockEmployees[employeeIndex];
+                const duplicateEmployee = duplicateIndex >= 0
+                    ? mockStore.mockEmployees[duplicateIndex]
+                    : null;
+                if (duplicateEmployee && !isSameEmployee(sourceEmployee, duplicateEmployee)) {
+                    return res.status(409).json({
+                        error: 'That employee ID belongs to a different employee.'
+                    });
+                }
+
+                const attendanceDates = Object.entries(mockStore.mockAttendance)
+                    .filter(([, records]) => records && records[id] && records[newId])
+                    .map(([date]) => date);
+                if (attendanceDates.length) {
+                    return res.status(409).json({
+                        error: 'This employee ID cannot be changed because attendance exists under both IDs for the same date.'
+                    });
+                }
+
+                const oldAssets = [...mockStore.mockEmployeeAssets.entries()]
+                    .filter(([, asset]) => String(asset.employeeId) === String(id));
+                const oldAssetTypes = new Set(oldAssets.map(([, asset]) => asset.type));
+                const hasAssetConflict = [...mockStore.mockEmployeeAssets.values()].some(
+                    asset => String(asset.employeeId) === newId && oldAssetTypes.has(asset.type)
+                );
+                if (hasAssetConflict) {
+                    return res.status(409).json({
+                        error: 'This employee ID cannot be changed because a document already exists under the new ID.'
+                    });
+                }
+
+                for (const [date, records] of Object.entries(mockStore.mockAttendance)) {
+                    if (records && records[id]) {
+                        records[newId] = records[id];
+                        delete records[id];
+                    }
+                }
+                oldAssets.forEach(([key, asset]) => {
+                    mockStore.mockEmployeeAssets.delete(key);
+                    asset.employeeId = newId;
+                    mockStore.mockEmployeeAssets.set(assetKey(newId, asset.type), asset);
+                });
+
+                const previousIds = [...new Set([
+                    ...(sourceEmployee.previousIds || []),
+                    ...(duplicateEmployee?.previousIds || []),
+                    String(id)
+                ])];
+                const updatedEmployee = {
+                    ...sourceEmployee,
+                    ...duplicateEmployee,
+                    ...updateData,
+                    id: newId,
+                    previousIds
+                };
+                mockStore.mockEmployees = mockStore.mockEmployees
+                    .filter((employee, index) => index !== employeeIndex && index !== duplicateIndex)
+                    .concat(updatedEmployee);
+                req.app.get('io').emit('state_changed', { type: 'employees' });
+                req.app.get('io').emit('state_changed', { type: 'attendance' });
+                return res.json({ success: true, employee: updatedEmployee });
+            }
+
+            const session = await mongoose.startSession();
+            let updatedEmployee;
+            try {
+                await session.withTransaction(async () => {
+                    const existingEmployee = await Employee.findOne({ id }).session(session);
+                    if (!existingEmployee) {
+                        const error = new Error('Employee not found.');
+                        error.status = 404;
+                        throw error;
+                    }
+
+                    const duplicateEmployee = await Employee.findOne({ id: newId }).session(session);
+                    if (duplicateEmployee && !isSameEmployee(existingEmployee, duplicateEmployee)) {
+                        const error = new Error('That employee ID belongs to a different employee.');
+                        error.status = 409;
+                        throw error;
+                    }
+
+                    const hasDailyConflict = async (Model) => {
+                        const [conflict] = await Model.aggregate([
+                            { $match: { employeeId: { $in: [String(id), newId] } } },
+                            { $group: { _id: '$date', recordCount: { $sum: 1 } } },
+                            { $match: { recordCount: { $gt: 1 } } },
+                            { $limit: 1 }
+                        ]).session(session);
+                        return Boolean(conflict);
+                    };
+
+                    const moveLinkedRecords = async (Model) => {
+                        const recordCount = await Model.countDocuments({ employeeId: String(id) }).session(session);
+                        if (!recordCount) return;
+                        await Model.updateMany(
+                            { employeeId: String(id) },
+                            { $set: { employeeId: newId } },
+                            { session }
+                        );
+                    };
+
+                    if (
+                        await hasDailyConflict(Attendance) ||
+                        await hasDailyConflict(AttendanceRecord)
+                    ) {
+                        const error = new Error(
+                            'This employee ID cannot be changed because attendance exists under both IDs for the same date.'
+                        );
+                        error.status = 409;
+                        throw error;
+                    }
+
+                    const oldAssets = await EmployeeAsset.find({ employeeId: String(id) })
+                        .select('type')
+                        .session(session)
+                        .lean();
+                    const conflictingAsset = oldAssets.length
+                        ? await EmployeeAsset.findOne({
+                            employeeId: newId,
+                            type: { $in: oldAssets.map(asset => asset.type) }
+                        }).session(session)
+                        : null;
+                    if (conflictingAsset) {
+                        const error = new Error(
+                            'This employee ID cannot be changed because a document already exists under the new ID.'
+                        );
+                        error.status = 409;
+                        throw error;
+                    }
+
+                    const existingMapping = await NameMapping.findOne({ empId: String(id) }).session(session);
+                    const duplicateMapping = duplicateEmployee
+                        ? await NameMapping.findOne({ empId: newId }).session(session)
+                        : null;
+
+                    await moveLinkedRecords(Attendance);
+                    await moveLinkedRecords(AttendanceRecord);
+                    await moveLinkedRecords(PenaltyRecord);
+                    if (oldAssets.length) {
+                        await EmployeeAsset.updateMany(
+                            { employeeId: String(id) },
+                            { $set: { employeeId: newId } },
+                            { session }
+                        );
+                    }
+                    if (existingMapping) {
+                        if (duplicateMapping) {
+                            const aliases = [...duplicateMapping.aliases];
+                            const existingAliases = new Set(aliases.map(alias => alias.toLowerCase()));
+                            existingMapping.aliases.forEach(alias => {
+                                if (!existingAliases.has(alias.toLowerCase())) aliases.push(alias);
+                            });
+                            await NameMapping.updateOne(
+                                { empId: newId },
+                                {
+                                    $set: {
+                                        aliases,
+                                        employeeName: updateData.name || duplicateMapping.employeeName
+                                    }
+                                },
+                                { session }
+                            );
+                            await NameMapping.deleteOne({ empId: String(id) }, { session });
+                        } else {
+                            await NameMapping.updateOne(
+                                { empId: String(id) },
+                                {
+                                    $set: {
+                                        empId: newId,
+                                        employeeName: updateData.name || existingMapping.employeeName
+                                    }
+                                },
+                                { session }
+                            );
+                        }
+                    }
+
+                    if (duplicateEmployee) {
+                        updatedEmployee = await Employee.findOneAndUpdate(
+                            { id: newId },
+                            {
+                                $set: updateData,
+                                $addToSet: {
+                                    previousIds: {
+                                        $each: [
+                                            ...(existingEmployee.previousIds || []),
+                                            String(id)
+                                        ]
+                                    }
+                                }
+                            },
+                            { new: true, runValidators: true, session }
+                        );
+                        await Employee.deleteOne({ id }, { session });
+                    } else {
+                        updatedEmployee = await Employee.findOneAndUpdate(
+                            { id },
+                            {
+                                $set: updateData,
+                                $addToSet: { previousIds: String(id) }
+                            },
+                            { new: true, runValidators: true, session }
+                        );
+                    }
+                });
+            } catch (error) {
+                if (error.status === 404 || error.status === 409 || error.code === 11000) {
+                    return res.status(error.status || 409).json({
+                        error: error.status ? error.message : 'That employee ID already exists.'
+                    });
+                }
+                return next(error);
+            } finally {
+                await session.endSession();
+            }
+
+            req.app.get('io').emit('state_changed', { type: 'employees' });
+            req.app.get('io').emit('state_changed', { type: 'attendance' });
+            return res.json({ success: true, employee: updatedEmployee });
         }
 
         let updatedEmployee;

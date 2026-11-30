@@ -247,7 +247,7 @@ const EmployeeCard = ({ employee, onClick, selected }) => {
 
 const Employees = () => {
     const { showToast } = useToast();
-    const { employees, saveEmployees, deleteEmployee } = useWorkforce();
+    const { employees, saveEmployees, updateEmployee, deleteEmployee } = useWorkforce();
     const [searchTerm, setSearchTerm] = useState('');
     const [selectedEmployeeId, setSelectedEmployeeId] = useState('');
     const [isFormOpen, setIsFormOpen] = useState(false);
@@ -745,8 +745,9 @@ if (Object.keys(errors).length) {
 
         setFieldErrors({});
 
-        const employeeId = String(editingEmployeeId || formData.id).trim();
-        if (!editingEmployeeId && employees.some(employee => String(employee.id) === employeeId)) {
+        const employeeId = String(formData.id || '').trim();
+        const previousEmployeeId = editingEmployeeId == null ? null : String(editingEmployeeId);
+        if (!previousEmployeeId && employees.some(employee => String(employee.id) === employeeId)) {
             setFormError('That employee ID already exists.');
             return;
         }
@@ -763,13 +764,17 @@ if (Object.keys(errors).length) {
         delete employeeRecord._id;
         delete employeeRecord.__v;
 
-        const nextEmployees = editingEmployeeId
-            ? employees.map(employee => employee.id === editingEmployeeId ? { ...employee, ...employeeRecord, id: editingEmployeeId } : employee)
+        const nextEmployees = previousEmployeeId
+            ? employees.map(employee => String(employee.id) === previousEmployeeId ? { ...employee, ...employeeRecord } : employee)
             : [...employees, employeeRecord];
 
         try {
             setSaving(true);
-            await saveEmployees(nextEmployees);
+            if (previousEmployeeId && employeeId !== previousEmployeeId) {
+                await updateEmployee(previousEmployeeId, employeeRecord);
+            } else {
+                await saveEmployees(nextEmployees);
+            }
 
             const filesToUpload = Object.entries(pendingAssets);
             if (filesToUpload.length) {
@@ -882,40 +887,6 @@ const handleDelete = async () => {
             )}
         </label>
 
-        {searchTerm.trim() && (
-            <div className="ed-search-results">
-                {filteredEmployees.length ? (
-                    filteredEmployees.map(employee => (
-                        <button
-                            key={employee.id}
-                            type="button"
-                            className={`ed-search-result ${
-                                selectedEmployeeId === employee.id ? 'selected' : ''
-                            }`}
-                            onClick={() => selectEmployee(employee.id)}
-                        >
-                            <div className="ed-search-result-avatar">
-                                <UserRound size={17} />
-                            </div>
-
-                            <div className="ed-search-result-info">
-                                <strong>{employee.name}</strong>
-                                <span>
-                                    {employee.id}
-                                    {employee.dept ? ` · ${employee.dept}` : ''}
-                                    {employee.role ? ` · ${employee.role}` : ''}
-                                </span>
-                            </div>
-                        </button>
-                    ))
-                ) : (
-                    <div className="ed-search-no-results">
-                        <Search size={17} />
-                        <span>No employees found</span>
-                    </div>
-                )}
-            </div>
-        )}
     </div>
 
     <span className="ed-result-count">
@@ -1012,10 +983,9 @@ const handleDelete = async () => {
                             <FormField label="Employee ID" required error={fieldErrors.id}>
 <input
     data-field="id"
-    value={editingEmployeeId || formData.id}
+    value={formData.id}
     onChange={(event) => updateForm('id', event.target.value)}
     placeholder="Enter Employee ID"
-    disabled={Boolean(editingEmployeeId)}
 />
     </FormField>
                             <FormField label="Designation"><input value={formData.role} onChange={(event) => updateForm('role', event.target.value)} placeholder="e.g. Accountant" /></FormField>

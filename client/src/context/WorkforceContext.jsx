@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback } from 'react';
+import React, { useState, useEffect, useCallback, useRef } from 'react';
 import axios from 'axios';
 import io from 'socket.io-client';
 import { API_BASE, defaultRules, WorkforceContext } from './workforceShared';
@@ -125,6 +125,7 @@ export const WorkforceProvider = ({ children }) => {
     const [storageStatus, setStorageStatus] = useState(DEFAULT_STORAGE_STATUS);
     const [syncError, setSyncError] = useState(null);
     const [hasPendingSync, setHasPendingSync] = useState(cachedSyncMeta.hasPendingSync);
+    const employeeIdChangeInProgress = useRef(false);
 
     const login = async (username, password) => {
         const res = await axios.post(`${API_BASE}/api/auth/login`, { username, password });
@@ -289,7 +290,12 @@ export const WorkforceProvider = ({ children }) => {
                 return;
             }
 
-            if (hasPendingSync && Array.isArray(employees) && employees.length > 0) {
+            if (
+                !employeeIdChangeInProgress.current &&
+                hasPendingSync &&
+                Array.isArray(employees) &&
+                employees.length > 0
+            ) {
                 await syncLocalCacheToServer();
                 return;
             } else if (hasPendingSync) {
@@ -357,6 +363,46 @@ export const WorkforceProvider = ({ children }) => {
         throw error;
     }
 };
+
+    const updateEmployee = async (employeeId, employee) => {
+        const previousId = String(employeeId);
+        const nextId = String(employee.id);
+        employeeIdChangeInProgress.current = previousId !== nextId;
+        try {
+            const response = await axios.put(
+                `${API_BASE}/api/employees/${encodeURIComponent(employeeId)}`,
+                employee
+            );
+            const savedId = String(response.data.employee.id);
+            setEmployees(current => [
+                ...current.filter(currentEmployee => (
+                    String(currentEmployee.id) !== previousId &&
+                    String(currentEmployee.id) !== savedId
+                )),
+                response.data.employee
+            ]);
+            if (previousId !== savedId) {
+                setAttendance(current => Object.entries(current).reduce((nextAttendance, [date, records]) => {
+                    if (!records || !Object.prototype.hasOwnProperty.call(records, previousId)) {
+                        nextAttendance[date] = records;
+                        return nextAttendance;
+                    }
+
+                    const nextRecords = { ...records, [savedId]: records[previousId] };
+                    delete nextRecords[previousId];
+                    nextAttendance[date] = nextRecords;
+                    return nextAttendance;
+                }, {}));
+            }
+            clearPendingSync();
+            return response.data.employee;
+        } catch (error) {
+            captureSyncError(error, 'Unable to update employee right now.');
+            throw error;
+        } finally {
+            employeeIdChangeInProgress.current = false;
+        }
+    };
 
     const saveEmployees = async (newEmployees) => {
         const previousEmployees = employees;
@@ -429,6 +475,23 @@ export const WorkforceProvider = ({ children }) => {
         }
     };
 
+    const saveSummaryTimeZones = async (summaryTimeZones) => {
+        try {
+            const response = await axios.put(`${API_BASE}/api/rules/summary-time-zones`, {
+                summaryTimeZones
+            });
+            setRules(current => ({
+                ...defaultRules,
+                ...current,
+                summaryTimeZones: response.data.summaryTimeZones
+            }));
+            return response.data.summaryTimeZones;
+        } catch (error) {
+            captureSyncError(error, 'Unable to save summary time ranges right now.');
+            throw error;
+        }
+    };
+
     const value = {
         token,
         login,
@@ -442,10 +505,12 @@ export const WorkforceProvider = ({ children }) => {
         hasPendingSync,
         refreshData,
         saveEmployees,
+        updateEmployee,
         deleteEmployee,
         saveAttendanceRecord,
         saveBulkAttendance,
-        saveRules
+        saveRules,
+        saveSummaryTimeZones
     };
 
     return (

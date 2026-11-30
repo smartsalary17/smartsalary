@@ -1,6 +1,7 @@
 const mongoose = require('mongoose');
 const EmployeeSchema = new mongoose.Schema({
     id: { type: String, unique: true },
+    previousIds: { type: [String], default: [] },
     name: String,
     email: String,
     phone: String,
