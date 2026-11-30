@@ -1,6 +1,5 @@
 ﻿import React, { useState, useEffect, useMemo, useRef } from 'react';
-import { Loader2, Table, CalendarCheck, FileText, CalendarDays, ChevronLeft, ChevronRight, Search, Download } from 'lucide-react';
-import html2canvas from 'html2canvas';
+import { Loader2, Table, CalendarCheck, FileText, CalendarDays, ChevronLeft, ChevronRight, Search } from 'lucide-react';
 import jsPDF from 'jspdf';
 import autoTable from 'jspdf-autotable';
 import { API_BASE, MONTHS, useWorkforce } from '../context/workforceShared';
@@ -12,6 +11,7 @@ const DEFAULT_TIME_ZONES = [
     { start: '05:00', end: '05:15' },
     { start: '05:15', end: '06:30' }
 ];
+const DEFAULT_SELECTED_EMPLOYEE_IDS = new Set(['1013', '1017', '1018']);
 
 const toMinutes = (time) => {
     const [hours, minutes] = String(time || '').split(':').map(Number);
@@ -71,9 +71,8 @@ const Reports = () => {
     // Ported states from PdfSummaryReport
     const [selectedSummaryDates, setSelectedSummaryDates] = useState([]);
     const [selectedSummaryEmployeeIds, setSelectedSummaryEmployeeIds] = useState([]);
-    const [exportingSummaryImage, setExportingSummaryImage] = useState(false);
     const selectAllSummaryRef = useRef(null);
-    const summaryImageRef = useRef(null);
+    const initializedSummarySelection = useRef(false);
     const [timeZones, setTimeZones] = useState(() => (
         Array.isArray(rules.summaryTimeZones) && rules.summaryTimeZones.length === 3
             ? rules.summaryTimeZones
@@ -405,6 +404,18 @@ const Reports = () => {
     }, [source, employees, dropdownEmployees, deduplicatedAttRecords, selectedSummaryDates, timeZones]);
 
     useEffect(() => {
+        if (!summaryRows.length || initializedSummarySelection.current) return;
+        initializedSummarySelection.current = true;
+        setSelectedSummaryEmployeeIds(summaryRows
+            .filter(row => {
+                const employeeId = String(row.empId);
+                return employeeId.startsWith('2') ||
+                    (employeeId.startsWith('1') && DEFAULT_SELECTED_EMPLOYEE_IDS.has(employeeId));
+            })
+            .map(row => row.key));
+    }, [summaryRows]);
+
+    useEffect(() => {
         setSelectedSummaryEmployeeIds(current => current.filter(id => (
             summaryRows.some(row => row.key === id)
         )));
@@ -489,35 +500,6 @@ const Reports = () => {
             ? selectedNames[0].replace(/[\\/:*?"<>|]/g, '-').trim() || 'employee'
             : 'selected-employees';
         doc.save(`attendance-summary-${safeName}-${year}-${String(month).padStart(2, '0')}.pdf`);
-    };
-
-    const downloadSummaryImage = async () => {
-        if (!selectedSummaryRows.length || !selectedSummaryDates.length) {
-            showToast('Select dates and employees before downloading the summary image.', 'error');
-            return;
-        }
-        if (!summaryImageRef.current) {
-            showToast('Summary image could not be prepared.', 'error');
-            return;
-        }
-
-        setExportingSummaryImage(true);
-        try {
-            const canvas = await html2canvas(summaryImageRef.current, {
-                backgroundColor: '#ffffff',
-                scale: 2,
-                useCORS: true
-            });
-            const link = document.createElement('a');
-            link.download = `attendance-summary-${year}-${String(month).padStart(2, '0')}.png`;
-            link.href = canvas.toDataURL('image/png');
-            link.click();
-        } catch (error) {
-            console.error('Unable to create summary image:', error);
-            showToast('Unable to download the summary image.', 'error');
-        } finally {
-            setExportingSummaryImage(false);
-        }
     };
 
     const tabs = [
@@ -670,27 +652,15 @@ const Reports = () => {
                             <p style={{ margin: '1rem 0 0.75rem', fontSize: '0.82rem', color: 'var(--text-secondary)' }}>
                                 3. Select employees using the checkboxes in the summary table.
                             </p>
-                            <div style={{ display: 'flex', flexDirection: 'column', gap: '0.5rem' }}>
-                                <button
-                                    type="button"
-                                    className="small-btn primary-btn"
-                                    onClick={downloadSummaryPdf}
-                                    disabled={!selectedSummaryEmployeeIds.length || selectedSummaryDates.length === 0}
-                                    style={{ width: '100%' }}
-                                >
-                                    Download Selected Employee Summary PDF
-                                </button>
-                                <button
-                                    type="button"
-                                    className="small-btn secondary-btn"
-                                    onClick={downloadSummaryImage}
-                                    disabled={exportingSummaryImage || !selectedSummaryEmployeeIds.length || selectedSummaryDates.length === 0}
-                                    style={{ width: '100%' }}
-                                >
-                                    <Download size={16} style={{ marginRight: '6px' }} />
-                                    {exportingSummaryImage ? 'Preparing Image...' : 'Download Summary Image'}
-                                </button>
-                            </div>
+                            <button
+                                type="button"
+                                className="small-btn primary-btn"
+                                onClick={downloadSummaryPdf}
+                                disabled={!selectedSummaryEmployeeIds.length || selectedSummaryDates.length === 0}
+                                style={{ width: '100%' }}
+                            >
+                                Download Selected Employee Summary PDF
+                            </button>
                         </div>
 
                         {selectedSummaryDates.length > 0 && (
@@ -742,55 +712,6 @@ const Reports = () => {
                                                     <td style={{ padding: '0.5rem', border: '1px solid var(--border-color)', textAlign: 'center' }}>{row.c2 || 'NIL'}</td>
                                                     <td style={{ padding: '0.5rem', border: '1px solid var(--border-color)', textAlign: 'center' }}>{row.c3 || 'NIL'}</td>
                                                 </tr>
-                                        ))}
-                                    </tbody>
-                                </table>
-                            </div>
-                        )}
-                        {selectedSummaryRows.length > 0 && selectedSummaryDates.length > 0 && (
-                            <div
-                                ref={summaryImageRef}
-                                style={{
-                                    position: 'fixed',
-                                    left: '-10000px',
-                                    top: 0,
-                                    width: '1200px',
-                                    padding: '40px',
-                                    background: '#ffffff',
-                                    color: '#111827',
-                                    fontFamily: 'Arial, sans-serif'
-                                }}
-                            >
-                                <h2 style={{ margin: '0 0 8px', textAlign: 'center', fontSize: '28px' }}>
-                                    Attendance Summary
-                                </h2>
-                                <p style={{ margin: '0 0 24px', textAlign: 'center', fontSize: '14px' }}>
-                                    Selected Dates: {selectedSummaryDates.map(date => date.split('-').reverse().join('/')).join(', ')}
-                                </p>
-                                <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '16px' }}>
-                                    <thead>
-                                        <tr>
-                                            {[
-                                                'S.No',
-                                                'Emp ID',
-                                                'Name',
-                                                ...timeZones.map((zone, index) => `Zone ${index + 1} (${zone.start}-${zone.end})`)
-                                            ].map(heading => (
-                                                <th key={heading} style={{ border: '1px solid #9ca3af', padding: '12px', background: '#2563eb', color: '#ffffff', textAlign: 'left' }}>
-                                                    {heading}
-                                                </th>
-                                            ))}
-                                        </tr>
-                                    </thead>
-                                    <tbody>
-                                        {selectedSummaryRows.map((row, index) => (
-                                            <tr key={row.key}>
-                                                {[index + 1, row.empId, row.name, row.c1 || 'NIL', row.c2 || 'NIL', row.c3 || 'NIL'].map((value, cellIndex) => (
-                                                    <td key={cellIndex} style={{ border: '1px solid #9ca3af', padding: '12px', color: '#111827' }}>
-                                                        {value}
-                                                    </td>
-                                                ))}
-                                            </tr>
                                         ))}
                                     </tbody>
                                 </table>
