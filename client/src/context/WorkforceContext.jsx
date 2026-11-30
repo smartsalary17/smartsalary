@@ -126,6 +126,8 @@ export const WorkforceProvider = ({ children }) => {
     const [syncError, setSyncError] = useState(null);
     const [hasPendingSync, setHasPendingSync] = useState(cachedSyncMeta.hasPendingSync);
     const employeeIdChangeInProgress = useRef(false);
+    const summaryDatesSaveQueue = useRef(Promise.resolve());
+    const summaryDatesSaveVersion = useRef(0);
 
     const login = async (username, password) => {
         const res = await axios.post(`${API_BASE}/api/auth/login`, { username, password });
@@ -497,6 +499,29 @@ export const WorkforceProvider = ({ children }) => {
         }
     };
 
+    const saveSummaryDates = async (summaryDates) => {
+        const saveVersion = ++summaryDatesSaveVersion.current;
+        const saveRequest = summaryDatesSaveQueue.current
+            .catch(() => {})
+            .then(() => axios.put(`${API_BASE}/api/rules/summary-dates`, { summaryDates }));
+        summaryDatesSaveQueue.current = saveRequest;
+
+        try {
+            const response = await saveRequest;
+            if (saveVersion === summaryDatesSaveVersion.current) {
+                setRules(current => ({
+                    ...defaultRules,
+                    ...current,
+                    summaryDates: response.data.summaryDates
+                }));
+            }
+            return response.data.summaryDates;
+        } catch (error) {
+            captureSyncError(error, 'Unable to save selected summary dates right now.');
+            throw error;
+        }
+    };
+
     const value = {
         token,
         login,
@@ -515,7 +540,8 @@ export const WorkforceProvider = ({ children }) => {
         saveAttendanceRecord,
         saveBulkAttendance,
         saveRules,
-        saveSummaryTimeZones
+        saveSummaryTimeZones,
+        saveSummaryDates
     };
 
     return (

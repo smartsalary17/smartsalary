@@ -24,6 +24,7 @@ const getRulesConfig = async () => {
 const syncRulesConfig = async (rules = {}) => {
     const rulesData = { ...rules };
     delete rulesData.summaryTimeZones;
+    delete rulesData.summaryDates;
 
     if (shouldUseMockStore()) {
         Object.assign(mockStore.mockRules, rulesData);
@@ -70,6 +71,38 @@ router.put('/summary-time-zones', async (req, res, next) => {
 
         req.app.get('io').emit('state_changed', { type: 'rules' });
         res.json({ success: true, summaryTimeZones });
+    } catch (e) { next(e); }
+});
+
+router.put('/summary-dates', async (req, res, next) => {
+    try {
+        const { summaryDates } = req.body;
+        const validDates = Array.isArray(summaryDates) && summaryDates.every(date => {
+            if (typeof date !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(date)) return false;
+            const parsedDate = new Date(`${date}T00:00:00.000Z`);
+            return !Number.isNaN(parsedDate.getTime()) && parsedDate.toISOString().slice(0, 10) === date;
+        });
+        if (!validDates) {
+            return res.status(400).json({ error: 'summaryDates must be an array of valid YYYY-MM-DD dates.' });
+        }
+
+        const normalizedDates = [...new Set(summaryDates)];
+        if (!shouldUseMockStore() && !(await ensurePersistentStore())) {
+            return await respondStorageUnavailable(res);
+        }
+
+        if (shouldUseMockStore()) {
+            mockStore.mockRules.summaryDates = normalizedDates;
+        } else {
+            await Rules.findOneAndUpdate(
+                {},
+                { $set: { summaryDates: normalizedDates } },
+                { upsert: true, new: true, runValidators: true }
+            );
+        }
+
+        req.app.get('io').emit('state_changed', { type: 'rules' });
+        res.json({ success: true, summaryDates: normalizedDates });
     } catch (e) { next(e); }
 });
 

@@ -20,6 +20,14 @@ const toMinutes = (time) => {
         : -1;
 };
 
+const formatSummaryTime = (time) => {
+    const [hours, minutes] = String(time || '').split(':').map(Number);
+    if (!Number.isFinite(hours) || !Number.isFinite(minutes)) return time;
+    const suffix = hours >= 12 ? 'PM' : 'AM';
+    const displayHour = hours % 12 || 12;
+    return `${displayHour}:${String(minutes).padStart(2, '0')} ${suffix}`;
+};
+
 function transformBiometric(attendanceMap, employees) {
     const records = [];
     for (const [date, empMap] of Object.entries(attendanceMap || {})) {
@@ -51,7 +59,7 @@ function transformBiometric(attendanceMap, employees) {
 }
 
 const Reports = () => {
-    const { rules, saveSummaryTimeZones } = useWorkforce();
+    const { rules, saveSummaryTimeZones, saveSummaryDates } = useWorkforce();
     const { showToast } = useToast();
     const now = new Date();
     const [source, setSource] = useState(() => localStorage.getItem('default_report_source') || 'biometric');
@@ -69,10 +77,13 @@ const Reports = () => {
     const [dateSearch, setDateSearch] = useState('');
     
     // Ported states from PdfSummaryReport
-    const [selectedSummaryDates, setSelectedSummaryDates] = useState([]);
+    const [selectedSummaryDates, setSelectedSummaryDates] = useState(() => (
+        Array.isArray(rules.summaryDates) ? rules.summaryDates : []
+    ));
     const [selectedSummaryEmployeeIds, setSelectedSummaryEmployeeIds] = useState([]);
     const selectAllSummaryRef = useRef(null);
     const initializedSummarySelection = useRef(false);
+    const summaryDateSaveVersion = useRef(0);
     const [timeZones, setTimeZones] = useState(() => (
         Array.isArray(rules.summaryTimeZones) && rules.summaryTimeZones.length === 3
             ? rules.summaryTimeZones
@@ -85,6 +96,31 @@ const Reports = () => {
             setTimeZones(rules.summaryTimeZones);
         }
     }, [rules.summaryTimeZones]);
+
+    useEffect(() => {
+        if (Array.isArray(rules.summaryDates)) {
+            setSelectedSummaryDates(rules.summaryDates);
+        }
+    }, [rules.summaryDates]);
+
+    const toggleSummaryDate = async (date) => {
+        const saveVersion = ++summaryDateSaveVersion.current;
+        const nextDates = selectedSummaryDates.includes(date)
+            ? selectedSummaryDates.filter(selectedDate => selectedDate !== date)
+            : [...selectedSummaryDates, date];
+        setSelectedSummaryDates(nextDates);
+
+        try {
+            await saveSummaryDates(nextDates);
+        } catch (error) {
+            if (saveVersion === summaryDateSaveVersion.current) {
+                setSelectedSummaryDates(
+                    Array.isArray(rules.summaryDates) ? rules.summaryDates : []
+                );
+            }
+            showToast(error.message || 'Unable to save selected summary dates.', 'error');
+        }
+    };
 
     const updateTimeZone = async (zoneIndex, field, value) => {
         const nextTimeZones = timeZones.map((zone, index) => (
@@ -464,36 +500,111 @@ const Reports = () => {
         }
 
         const selectedNames = selectedSummaryRows.map(row => row.name);
-        const doc = new jsPDF('l', 'mm', 'a4');
-        doc.setFontSize(16);
-        doc.text('Attendance Summary', 148, 14, { align: 'center' });
-        doc.setFontSize(10);
-        const employeeLines = doc.splitTextToSize(`Employees: ${selectedNames.join(', ')}`, 268);
-        doc.text(employeeLines, 14, 23);
-        const selectedDateLines = doc.splitTextToSize(
-            `Selected Dates: ${selectedSummaryDates.map(date => date.split('-').reverse().join('/')).join(', ')}`,
-            268
-        );
-        doc.text(selectedDateLines, 14, 23 + employeeLines.length * 5);
+        const zoneTotals = selectedSummaryRows.reduce((totals, row) => ({
+            c1: totals.c1 + row.c1,
+            c2: totals.c2 + row.c2,
+            c3: totals.c3 + row.c3
+        }), { c1: 0, c2: 0, c3: 0 });
+        const totalCheckIns = zoneTotals.c1 + zoneTotals.c2 + zoneTotals.c3;
+        const doc = new jsPDF('p', 'mm', 'a4');
+        const pageWidth = doc.internal.pageSize.getWidth();
+        const margin = 14;
+        const contentWidth = pageWidth - margin * 2;
+
+        doc.setFont('helvetica', 'bold');
+        doc.setFontSize(18);
+        doc.text('ATTENDANCE SUMMARY', pageWidth / 2, 17, { align: 'center' });
+
+        const metricTop = 25;
+        const metricGap = 4;
+        const metricWidth = (contentWidth - metricGap * 2) / 3;
+        const metrics = [
+            { label: 'EMPLOYEES', value: selectedSummaryRows.length },
+            { label: 'DATES RECORDED', value: selectedSummaryDates.length },
+            { label: 'TOTAL CHECK-INS', value: totalCheckIns }
+        ];
+        metrics.forEach((metric, index) => {
+            const x = margin + index * (metricWidth + metricGap);
+            doc.setFillColor(243, 244, 246);
+            doc.roundedRect(x, metricTop, metricWidth, 18, 1.5, 1.5, 'F');
+            doc.setTextColor(75, 85, 99);
+            doc.setFont('helvetica', 'bold');
+            doc.setFontSize(7);
+            doc.text(metric.label, x + 3, metricTop + 6);
+            doc.setTextColor(31, 41, 55);
+            doc.setFontSize(14);
+            doc.text(String(metric.value), x + 3, metricTop + 14);
+        });
+
+        const sectionTop = metricTop + 27;
+        doc.setTextColor(31, 41, 55);
+        doc.setFont('helvetica', 'normal');
+        doc.setFontSize(9);
+        const reportMonthLine = `Month: ${MONTHS[month - 1]} ${year}`;
+        doc.text(reportMonthLine, margin, sectionTop);
+
+        const grandTotalDays = zoneTotals.c1 + zoneTotals.c2 + zoneTotals.c3;
+        const body = selectedSummaryRows.map((row, index) => [
+            index + 1,
+            row.empId,
+            row.name,
+            row.c1 || 0,
+            row.c2 || 0,
+            row.c3 || 0,
+            row.c1 + row.c2 + row.c3
+        ]);
+        body.push([
+            '',
+            '',
+            'Grand Total',
+            zoneTotals.c1,
+            zoneTotals.c2,
+            zoneTotals.c3,
+            grandTotalDays
+        ]);
 
         autoTable(doc, {
-            startY: 26 + (employeeLines.length + selectedDateLines.length) * 5,
+            startY: sectionTop + 6,
             head: [[
-                    'S.No',
+                'S.No',
                 'Emp ID',
-                'Name',
-                    ...timeZones.map((zone, index) => `Zone ${index + 1} (${zone.start}-${zone.end})`)
+                'Employee Name',
+                ...timeZones.map(zone => formatSummaryTime(zone.start)),
+                'Total Days'
             ]],
-                body: selectedSummaryRows.map((row, index) => [
-                    index + 1,
-                row.empId,
-                row.name,
-                row.c1 || 'NIL',
-                row.c2 || 'NIL',
-                row.c3 || 'NIL'
-            ]),
-            styles: { fontSize: 10, cellPadding: 3 },
-            headStyles: { fillColor: [37, 99, 235] }
+            body,
+            margin: { left: margin, right: margin },
+            styles: {
+                font: 'helvetica',
+                fontSize: 8,
+                cellPadding: 2.2,
+                lineColor: [203, 213, 225],
+                lineWidth: 0.2,
+                textColor: [31, 41, 55]
+            },
+            headStyles: {
+                fillColor: [45, 54, 64],
+                textColor: [255, 255, 255],
+                fontStyle: 'bold',
+                halign: 'center'
+            },
+            bodyStyles: { fillColor: [255, 255, 255] },
+            alternateRowStyles: { fillColor: [248, 250, 252] },
+            columnStyles: {
+                0: { cellWidth: 12, halign: 'center' },
+                1: { cellWidth: 22, halign: 'center' },
+                2: { cellWidth: 'auto' },
+                3: { cellWidth: 22, halign: 'center' },
+                4: { cellWidth: 22, halign: 'center' },
+                5: { cellWidth: 22, halign: 'center' },
+                6: { cellWidth: 22, halign: 'center' }
+            },
+            didParseCell: (data) => {
+                if (data.section === 'body' && data.row.index === body.length - 1) {
+                    data.cell.styles.fillColor = [229, 231, 235];
+                    data.cell.styles.fontStyle = 'bold';
+                }
+            }
         });
 
         const safeName = selectedNames.length === 1
@@ -635,7 +746,7 @@ const Reports = () => {
                                     const isSel = selectedSummaryDates.includes(date);
                                     const [y, m, d] = date.split('-');
                                     const displayDate = `${d}/${m}/${y}`;
-                                    return <button key={date} type="button" onClick={() => setSelectedSummaryDates(prev => isSel ? prev.filter(d => d !== date) : [...prev, date])} style={{ padding: '0.4rem 0.8rem', borderRadius: '6px', fontSize: '0.8rem', background: isSel ? 'var(--primary)' : 'var(--input-bg)', color: isSel ? '#fff' : 'var(--text-primary)', border: '1px solid var(--border-color)', cursor: 'pointer', width: 'auto' }}>{displayDate}</button>;
+                                    return <button key={date} type="button" onClick={() => toggleSummaryDate(date)} style={{ padding: '0.4rem 0.8rem', borderRadius: '6px', fontSize: '0.8rem', background: isSel ? 'var(--primary)' : 'var(--input-bg)', color: isSel ? '#fff' : 'var(--text-primary)', border: '1px solid var(--border-color)', cursor: 'pointer', width: 'auto' }}>{displayDate}</button>;
                                 })}
                             </div>
                         </div>

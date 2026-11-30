@@ -8,6 +8,7 @@ const RulesSchema = new mongoose.Schema({
         _id: false,
         start: String,
         end: String
-    }]
+    }],
+    summaryDates: [String]
 });
 module.exports = mongoose.model('Rules', RulesSchema);
