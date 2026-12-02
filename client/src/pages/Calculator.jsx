@@ -141,6 +141,7 @@ useEffect(() => {
     let worked = 0, late = 0, takenWeekOffs = 0;
     let early = 0, morning = 0, batch = 0;
     const daysInMonth = new Date(year, month + 1, 0).getDate();
+    const summaryZones = rules.summaryTimeZones;
     for (let d = 1; d <= daysInMonth; d++) {
         const dateStr = `${year}-${String(month + 1).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
         const att = attendance[dateStr]?.[selEmpId];
@@ -158,9 +159,18 @@ useEffect(() => {
         
         if (att?.status === 'late') late++;
         if (att?.status === 'weekoff') takenWeekOffs++;
-        if (isEarly) early++;
-        if (isTimeInRange(att?.time, BONUS_TIME_RANGES.morningCheckin)) morning++;
-        if (isTimeInRange(att?.time, BONUS_TIME_RANGES.morningBatch)) batch++;
+const checkIn = normalizeTimeToHHmm(att?.time);
+if (checkIn && Array.isArray(summaryZones) && summaryZones.length === 3) {
+    const matchesZone = (zone) => {
+        const start = normalizeTimeToHHmm(zone.start);
+        const end = normalizeTimeToHHmm(zone.end);
+        return start && end && checkIn >= start && checkIn <= end;
+    };
+
+    if (matchesZone(summaryZones[0])) early++;
+    if (matchesZone(summaryZones[1])) morning++;
+    if (matchesZone(summaryZones[2])) batch++;
+}
     }
     setWorkedDays(worked);
     setLateDays(late);
@@ -170,7 +180,7 @@ useEffect(() => {
 
     // Extra working days logic: 4 week-offs allowed. Unused week-offs = extra working days.
     setExtraDays(Math.max(0, 4 - takenWeekOffs));
-}, [selEmpId, month, year, employees, attendance]);
+}, [selEmpId, month, year, employees, attendance, rules.summaryTimeZones]);
 
 
 const summaryZoneCounts = useMemo(() => {
@@ -422,19 +432,25 @@ useEffect(() => {
                         <input type="number" value={workedDays}  onWheel={preventWheelChange} onChange={(e) => setWorkedDays(e.target.value)} step="0.5" />
                     </div>
                     <div className="input-group">
-                        <label>Early Check-in (₹200)</label>
+                        <label>Early Check-in (<span style={{ color: '#ff8800' }}>
+        {rules.summaryTimeZones?.[0]?.start || '--:--'} – {rules.summaryTimeZones?.[0]?.end || '--:--'}
+    </span>) (₹200)</label>
                         <input type="number" value={earlyCount}  onWheel={preventWheelChange} onChange={(e) => setEarlyCount(e.target.value)} />
                     </div>
                     <div className="input-group">
-                        <label>Morning Check-in (₹150)</label>
+                        <label>Morning Check-in (<span style={{ color: '#ff8800' }}>
+        {rules.summaryTimeZones?.[1]?.start || '--:--'} – {rules.summaryTimeZones?.[1]?.end || '--:--'}
+    </span>) (₹150)</label>
                         <input type="number" value={morningCount}  onWheel={preventWheelChange} onChange={(e) => setMorningCount(e.target.value)} />
                     </div>
                     <div className="input-group">
-                        <label>Morning Batch (₹100)</label>
+                        <label>Morning Batch (<span style={{ color: '#ff8800' }}>
+        {rules.summaryTimeZones?.[2]?.start || '--:--'} – {rules.summaryTimeZones?.[2]?.end || '--:--'}
+    </span>) (₹100)</label>
                         <input type="number" value={batchCount}  onWheel={preventWheelChange} onChange={(e) => setBatchCount(e.target.value)} />
                     </div>
 
-{Array.isArray(rules.summaryTimeZones) && rules.summaryTimeZones.length === 3 && (
+{/* {Array.isArray(rules.summaryTimeZones) && rules.summaryTimeZones.length === 3 && (
     <div className="input-group" style={{ gridColumn: '1 / -1' }}>
         <label>Summary Time Zone Attendance</label>
         <div style={{
@@ -462,7 +478,7 @@ useEffect(() => {
             ))}
         </div>
     </div>
-)}
+)} */}
 
                     <div className="input-group">
                         <label>Allowance (Addition ₹)</label>
