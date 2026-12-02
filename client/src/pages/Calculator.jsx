@@ -534,7 +534,7 @@ useEffect(() => {
                         <input type="number" value={batchCount}  onWheel={preventWheelChange} onChange={(e) => setBatchCount(e.target.value)} />
                     </div>
 
-{Array.isArray(rules.summaryTimeZones) && rules.summaryTimeZones.length === 3 && (
+{/* {Array.isArray(rules.summaryTimeZones) && rules.summaryTimeZones.length === 3 && (
     <div className="input-group" style={{ gridColumn: '1 / -1' }}>
         <label>Summary Time Zone Attendance</label>
         <div style={{
@@ -574,7 +574,7 @@ useEffect(() => {
             ))}
         </div>
     </div>
-)}
+)} */}
 
                     <div className="input-group">
                         <label>Allowance (Addition ₹)</label>
