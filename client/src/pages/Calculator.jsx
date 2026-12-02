@@ -73,6 +73,7 @@ const Calculator = () => {
     const [showResult, setShowResult] = useState(false);
 
     const [cocoPenaltyData, setCocoPenaltyData] = useState(null);
+    const [whatsappZoneCounts, setWhatsappZoneCounts] = useState([0, 0, 0]);
     const [lastAutoFilledPenalty, setLastAutoFilledPenalty] = useState('');
     // ── Determine if the selected employee gets the Reviews field ──
     const showReviews = useMemo(() => {
@@ -206,6 +207,81 @@ const summaryZoneCounts = useMemo(() => {
     return counts;
 }, [selEmpId, month, year, attendance, rules.summaryTimeZones]);
 
+// Fetch WhatsApp attendance counts for the selected employee and month
+useEffect(() => {
+    let cancelled = false;
+
+    const fetchWhatsappCounts = async () => {
+        if (!selEmpId || !Array.isArray(rules.summaryTimeZones) || rules.summaryTimeZones.length !== 3) {
+            setWhatsappZoneCounts([0, 0, 0]);
+            return;
+        }
+
+        try {
+            const token = localStorage.getItem('wf_auth_token');
+            const params = new URLSearchParams({
+                month: String(month + 1),
+                year: String(year),
+                employeeId: String(selEmpId)
+            });
+
+            const res = await fetch(`${API_BASE}/api/attendance-report?${params}`, {
+                headers: {
+                    Accept: 'application/json',
+                    ...(token ? { Authorization: `Bearer ${token}` } : {})
+                }
+            });
+
+            if (!res.ok) throw new Error('Failed to fetch WhatsApp attendance');
+
+            const data = await res.json();
+            const records = data.records || [];
+            const deduplicated = new Map();
+
+            for (const record of records) {
+                const key = `${record.date}-${record.employeeId || record.name}`;
+
+                if (!deduplicated.has(key)) {
+                    deduplicated.set(key, record);
+                } else {
+                    const existing = deduplicated.get(key);
+
+                    if (record.status === 'absent') {
+                        deduplicated.set(key, { ...record, checkIn: '' });
+                    } else if (!existing.checkIn && record.checkIn) {
+                        deduplicated.set(key, record);
+                    }
+                }
+            }
+
+            const counts = [0, 0, 0];
+
+            for (const record of deduplicated.values()) {
+                const checkIn = normalizeTimeToHHmm(record.checkIn);
+                if (!checkIn) continue;
+
+                rules.summaryTimeZones.forEach((zone, index) => {
+                    const start = normalizeTimeToHHmm(zone.start);
+                    const end = normalizeTimeToHHmm(zone.end);
+
+                    if (start && end && checkIn >= start && checkIn <= end) {
+                        counts[index]++;
+                    }
+                });
+            }
+
+            if (!cancelled) setWhatsappZoneCounts(counts);
+        } catch {
+            if (!cancelled) setWhatsappZoneCounts([0, 0, 0]);
+        }
+    };
+
+    fetchWhatsappCounts();
+
+    return () => {
+        cancelled = true;
+    };
+}, [selEmpId, month, year, rules.summaryTimeZones]);
 
 // Auto-fill penalty from COCO for selected employee + month
 useEffect(() => {
@@ -450,7 +526,7 @@ useEffect(() => {
                         <input type="number" value={batchCount}  onWheel={preventWheelChange} onChange={(e) => setBatchCount(e.target.value)} />
                     </div>
 
-{/* {Array.isArray(rules.summaryTimeZones) && rules.summaryTimeZones.length === 3 && (
+{Array.isArray(rules.summaryTimeZones) && rules.summaryTimeZones.length === 3 && (
     <div className="input-group" style={{ gridColumn: '1 / -1' }}>
         <label>Summary Time Zone Attendance</label>
         <div style={{
@@ -468,17 +544,29 @@ useEffect(() => {
                     <div style={{ fontSize: '12px', color: 'var(--text-secondary)' }}>
                         {zone.start} – {zone.end}
                     </div>
-                    <div style={{ fontSize: '22px', fontWeight: '700' }}>
-                        {summaryZoneCounts[index]}
-                    </div>
-                    <div style={{ fontSize: '12px', color: 'var(--text-secondary)' }}>
-                        Attendance
+                    <div style={{ display: 'flex', justifyContent: 'space-around', gap: '8px', marginTop: '10px' }}>
+                        <div>
+                            <div style={{ fontSize: '22px', fontWeight: '700' }}>
+                                {summaryZoneCounts[index]}
+                            </div>
+                            <div style={{ fontSize: '12px', color: 'var(--text-secondary)' }}>
+                                System
+                            </div>
+                        </div>
+                        <div>
+                            <div style={{ fontSize: '22px', fontWeight: '700' }}>
+                                {whatsappZoneCounts[index]}
+                            </div>
+                            <div style={{ fontSize: '12px', color: 'var(--text-secondary)' }}>
+                                WhatsApp
+                            </div>
+                        </div>
                     </div>
                 </div>
             ))}
         </div>
     </div>
-)} */}
+)}
 
                     <div className="input-group">
                         <label>Allowance (Addition ₹)</label>
