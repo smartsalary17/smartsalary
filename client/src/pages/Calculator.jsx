@@ -172,6 +172,31 @@ useEffect(() => {
     setExtraDays(Math.max(0, 4 - takenWeekOffs));
 }, [selEmpId, month, year, employees, attendance]);
 
+
+const summaryZoneCounts = useMemo(() => {
+    const zones = rules.summaryTimeZones;
+    if (!selEmpId || !Array.isArray(zones) || zones.length !== 3) return [0, 0, 0];
+
+    const counts = [0, 0, 0];
+    const daysInMonth = new Date(year, month + 1, 0).getDate();
+
+    for (let d = 1; d <= daysInMonth; d++) {
+        const dateStr = `${year}-${String(month + 1).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
+        const att = attendance[dateStr]?.[selEmpId];
+        const checkIn = normalizeTimeToHHmm(att?.time);
+        if (!checkIn) continue;
+
+        zones.forEach((zone, i) => {
+            const start = normalizeTimeToHHmm(zone.start);
+            const end = normalizeTimeToHHmm(zone.end);
+            if (start && end && checkIn >= start && checkIn <= end) counts[i]++;
+        });
+    }
+
+    return counts;
+}, [selEmpId, month, year, attendance, rules.summaryTimeZones]);
+
+
 // Auto-fill penalty from COCO for selected employee + month
 useEffect(() => {
     if (!selEmpId || !cocoPenaltyData) return;
@@ -408,6 +433,37 @@ useEffect(() => {
                         <label>Morning Batch (₹100)</label>
                         <input type="number" value={batchCount}  onWheel={preventWheelChange} onChange={(e) => setBatchCount(e.target.value)} />
                     </div>
+
+{/* {Array.isArray(rules.summaryTimeZones) && rules.summaryTimeZones.length === 3 && (
+    <div className="input-group" style={{ gridColumn: '1 / -1' }}>
+        <label>Summary Time Zone Attendance</label>
+        <div style={{
+            display: 'grid',
+            gridTemplateColumns: 'repeat(3, minmax(0, 1fr))',
+            gap: '10px'
+        }}>
+            {rules.summaryTimeZones.map((zone, index) => (
+                <div key={index} style={{
+                    padding: '12px',
+                    border: '1px solid var(--border-color)',
+                    borderRadius: '8px',
+                    textAlign: 'center'
+                }}>
+                    <div style={{ fontSize: '12px', color: 'var(--text-secondary)' }}>
+                        {zone.start} – {zone.end}
+                    </div>
+                    <div style={{ fontSize: '22px', fontWeight: '700' }}>
+                        {summaryZoneCounts[index]}
+                    </div>
+                    <div style={{ fontSize: '12px', color: 'var(--text-secondary)' }}>
+                        Attendance
+                    </div>
+                </div>
+            ))}
+        </div>
+    </div>
+)} */}
+
                     <div className="input-group">
                         <label>Allowance (Addition ₹)</label>
                         <input type="number" value={allowance}  onWheel={preventWheelChange} onChange={(e) => setAllowance(e.target.value)} className="input-added" />
