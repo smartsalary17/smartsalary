@@ -175,14 +175,22 @@ if (checkIn && Array.isArray(summaryZones) && summaryZones.length === 3) {
     }
     setWorkedDays(worked);
     setLateDays(late);
-    setEarlyCount(early);
-    setMorningCount(morning);   // ← auto
-    setBatchCount(batch);       // ← auto
+
+    // Bonus counts are filled from WhatsApp attendance
+    // setEarlyCount(early);
+    // setMorningCount(morning);   // ← auto
+    // setBatchCount(batch);       // ← auto
 
     // Extra working days logic: 4 week-offs allowed. Unused week-offs = extra working days.
     setExtraDays(Math.max(0, 4 - takenWeekOffs));
 }, [selEmpId, month, year, employees, attendance, rules.summaryTimeZones]);
 
+// Auto-fill bonus counts from WhatsApp attendance
+useEffect(() => {
+    setEarlyCount(whatsappZoneCounts[0]);
+    setMorningCount(whatsappZoneCounts[1]);
+    setBatchCount(whatsappZoneCounts[2]);
+}, [whatsappZoneCounts]);
 
 const summaryZoneCounts = useMemo(() => {
     const zones = rules.summaryTimeZones;
