@@ -104,6 +104,13 @@ const DetailItem = ({ label, value, wide = false }) => (
     e.currentTarget.blur();
 };
 
+const formatSalaryInput = (value) => {
+    if (value === '' || value === null || value === undefined) return '';
+    const [integer, decimal] = String(value).split('.');
+    const formatted = Number(integer || 0).toLocaleString('en-IN');
+    return decimal !== undefined ? `${formatted}.${decimal}` : formatted;
+};
+
 const DocumentCard = ({
     item,
     asset,
@@ -996,7 +1003,17 @@ const handleDelete = async () => {
                                 </select>
                             </FormField>
                             <FormField label="Joining date"><input type="date" value={formData.joinDate} onChange={(event) => updateForm('joinDate', event.target.value)} /></FormField>
-                            <FormField label="Basic salary (₹/month)" required error={fieldErrors.salary}><input data-field="salary" type="number" min="0" step="0.01" value={formData.salary}  onWheel={preventWheelChange} onChange={(event) => updateForm('salary', event.target.value)} placeholder="30000" /></FormField>
+<FormField label="Basic salary (₹/month)" required error={fieldErrors.salary}>
+    <input
+        data-field="salary"
+        type="text"
+        inputMode="decimal"
+        value={formatSalaryInput(formData.salary)}
+        onWheel={preventWheelChange}
+        onChange={(event) => updateForm('salary', event.target.value.replace(/,/g, ''))}
+        placeholder="30,000"
+    />
+</FormField>
                             <FormField label="Standard check-in" required error={fieldErrors.checkin}>
     <input data-field="checkin" type="time" value={formData.checkin} onChange={(event) => updateForm('checkin', event.target.value)} />
 </FormField>
