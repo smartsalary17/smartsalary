@@ -19,6 +19,11 @@ const { mockAnalyzerFiles } = require('../config/mockStore');
 
 const MAX_ANALYZER_FILE_SIZE = 5 * 1024 * 1024;
 
+const AnalyzerMessage = require('../models/AnalyzerMessage');
+const AnalyzerGeneratedFile = require('../models/AnalyzerGeneratedFile');
+const mockStore = require('../config/mockStore');
+const { getWhatsAppMessageKey } = require('../parsers/whatsappParser');
+
 function sanitizeAnalyzerFileName(name) {
     return String(name || 'upload.txt')
         .replace(/[\\/\r\n"]/g, '_')
@@ -163,6 +168,130 @@ async function bulkReplacePenalty(records) {
 
 function escapeRegex(s) {
     return String(s).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+function getMessageHash(message) {
+    return crypto.createHash('sha256')
+        .update(getWhatsAppMessageKey(message), 'utf8')
+        .digest('hex');
+}
+
+function formatGeneratedMessage(message) {
+    return `${message.date}, ${message.time} - ${message.sender}: ${message.message}`;
+}
+
+function getTimeValue(value) {
+    const match = String(value || '').match(/^(\d{1,2}):(\d{2})(?::\d{2})?\s*(AM|PM)?$/i);
+    if (!match) return 0;
+
+    let hour = Number(match[1]);
+    const minute = Number(match[2]);
+    const period = (match[3] || '').toUpperCase();
+
+    if (period === 'PM' && hour < 12) hour += 12;
+    if (period === 'AM' && hour === 12) hour = 0;
+
+    return hour * 60 + minute;
+}
+
+function sortAnalyzerMessages(messages) {
+    return messages.sort((a, b) =>
+        String(a.date).localeCompare(String(b.date)) ||
+        getTimeValue(a.time) - getTimeValue(b.time)
+    );
+}
+
+async function getAnalyzerEmployees() {
+    if (shouldUseMockStore()) {
+        return [...mockStore.mockEmployees];
+    }
+
+    return Employee.find().select('id name').lean();
+}
+
+async function getAnalyzerMappings() {
+    if (shouldUseMockStore()) {
+        return mockStore.mockNameMappings;
+    }
+
+    return NameMapping.find().lean();
+}
+
+async function getAnalyzerHistory() {
+    if (shouldUseMockStore()) {
+        return [...mockStore.mockAnalyzerMessages.values()];
+    }
+
+    return AnalyzerMessage.find().lean();
+}
+
+async function replaceAnalyzerAttendance(records) {
+    if (shouldUseMockStore()) {
+        for (const [date, employees] of Object.entries(mockStore.mockAttendance)) {
+            for (const [id, record] of Object.entries(employees)) {
+                if (record?.isCoco) {
+                    delete employees[id];
+                }
+            }
+
+            if (Object.keys(employees).length === 0) {
+                delete mockStore.mockAttendance[date];
+            }
+        }
+
+        mockStore.mockAnalyzerAttendance.clear();
+
+        for (const record of records) {
+            const id = String(record.employeeId || record.name);
+            mockStore.mockAnalyzerAttendance.set(`${record.date}|${id}`, record);
+
+            if (!mockStore.mockAttendance[record.date]) {
+                mockStore.mockAttendance[record.date] = {};
+            }
+
+            mockStore.mockAttendance[record.date][id] = {
+                status: record.status,
+                time: record.checkIn,
+                outTime: record.checkOut,
+                workTime: record.workTime,
+                isBiometric: false,
+                isCoco: true
+            };
+        }
+
+        return records.length;
+    }
+
+    await AttendanceRecord.deleteMany({ source: 'coco_analyze' });
+
+    if (records.length) {
+        await AttendanceRecord.insertMany(records, { ordered: false });
+    }
+
+    return records.length;
+}
+
+async function replaceAnalyzerPenalties(records) {
+    if (shouldUseMockStore()) {
+        mockStore.mockAnalyzerPenalties.clear();
+
+        records.forEach((record, index) => {
+            mockStore.mockAnalyzerPenalties.set(
+                `${record.date}|${record.employeeId || record.name}|${index}`,
+                record
+            );
+        });
+
+        return records.length;
+    }
+
+    await PenaltyRecord.deleteMany({ source: 'coco_penalty' });
+
+    if (records.length) {
+        await PenaltyRecord.insertMany(records, { ordered: false });
+    }
+
+    return records.length;
 }
 
 // Upload original Analyzer file
@@ -356,56 +485,300 @@ router.delete('/files/:id', async (req, res, next) => {
     }
 });
 
+router.get('/generated-files', async (req, res, next) => {
+    try {
+        if (shouldUseMockStore()) {
+            const files = [...mockStore.mockAnalyzerGeneratedFiles.values()]
+                .sort((a, b) => new Date(b.createdAt) - new Date(a.createdAt))
+                .map(file => ({
+                    id: file._id,
+                    fileName: file.fileName,
+                    size: file.size,
+                    newMessageCount: file.newMessageCount,
+                    duplicateMessageCount: file.duplicateMessageCount,
+                    createdAt: file.createdAt
+                }));
+
+            return res.json({ files });
+        }
+
+        if (!(await ensurePersistentStore())) {
+            return await respondStorageUnavailable(res);
+        }
+
+        const files = await AnalyzerGeneratedFile.find()
+            .select('fileName size newMessageCount duplicateMessageCount createdAt')
+            .sort({ createdAt: -1 })
+            .lean();
+
+        return res.json({
+            files: files.map(file => ({
+                id: String(file._id),
+                fileName: file.fileName,
+                size: file.size,
+                newMessageCount: file.newMessageCount,
+                duplicateMessageCount: file.duplicateMessageCount,
+                createdAt: file.createdAt
+            }))
+        });
+    } catch (error) {
+        next(error);
+    }
+});
+
+router.get('/generated-files/:id', async (req, res, next) => {
+    try {
+        const { id } = req.params;
+        let file;
+
+        if (shouldUseMockStore()) {
+            file = mockStore.mockAnalyzerGeneratedFiles.get(id);
+        } else {
+            if (!mongoose.Types.ObjectId.isValid(id)) {
+                return res.status(400).json({ error: 'Invalid file ID.' });
+            }
+
+            if (!(await ensurePersistentStore())) {
+                return await respondStorageUnavailable(res);
+            }
+
+            file = await AnalyzerGeneratedFile.findById(id).select('+data');
+        }
+
+        if (!file) {
+            return res.status(404).json({ error: 'Generated file not found.' });
+        }
+
+        return sendAnalyzerFile(res, file);
+    } catch (error) {
+        next(error);
+    }
+});
+
+router.delete('/generated-files/:id', async (req, res, next) => {
+    try {
+        const { id } = req.params;
+
+        if (shouldUseMockStore()) {
+            const deleted = mockStore.mockAnalyzerGeneratedFiles.delete(id);
+
+            if (!deleted) {
+                return res.status(404).json({ error: 'File not found.' });
+            }
+        } else {
+            if (!mongoose.Types.ObjectId.isValid(id)) {
+                return res.status(400).json({ error: 'Invalid file ID.' });
+            }
+
+            if (!(await ensurePersistentStore())) {
+                return await respondStorageUnavailable(res);
+            }
+
+            const deleted = await AnalyzerGeneratedFile.findByIdAndDelete(id);
+
+            if (!deleted) {
+                return res.status(404).json({ error: 'File not found.' });
+            }
+        }
+
+        const io = req.app.get('io');
+        if (io) io.emit('state_changed', { type: 'analyzer_files' });
+
+        return res.json({ success: true });
+    } catch (error) {
+        next(error);
+    }
+});
+
 router.post('/', async (req, res, next) => {
     try {
-        const { text } = req.body;
+        const { text } = req.body || {};
+
         if (!text || !String(text).trim()) {
             return res.status(400).json({ error: 'text is required.' });
         }
 
-        if (!shouldUseMockStore() && !(await ensurePersistentStore())) {
+        const isMock = shouldUseMockStore();
+
+        if (!isMock && !(await ensurePersistentStore())) {
             return await respondStorageUnavailable(res);
         }
 
-        const employees = await Employee.find().select('id name').lean();
+        const employees = await getAnalyzerEmployees();
         const employeeNames = employees.map(e => e.name).filter(Boolean);
-        const mappings = await NameMapping.find().lean();
+        const mappings = await getAnalyzerMappings();
+
         const mappingPayload = mappings.map(m => ({
-            id: m._id, employeeName: m.employeeName, empId: m.empId, aliases: m.aliases || []
+            id: m._id || m.id,
+            employeeName: m.employeeName,
+            empId: m.empId,
+            aliases: m.aliases || []
         }));
 
-        let messages, attendanceData, penaltyData;
-        
+        let incomingMessages;
+
         try {
-            messages = parseWhatsAppChat(text);
-            if (!messages || messages.length === 0) {
-                return res.status(422).json({ error: 'No valid WhatsApp messages found.' });
+            incomingMessages = parseWhatsAppChat(String(text));
+
+            if (!incomingMessages.length) {
+                return res.status(422).json({
+                    error: 'No valid WhatsApp messages found.'
+                });
             }
 
-            const rawDates = messages.map(m => m.date);
-            const normalizedDates = normalizeDateSequence(rawDates);
-            messages.forEach((m, i) => {
-                m.date = normalizedDates[i];
-            });
+            const normalizedDates = normalizeDateSequence(
+                incomingMessages.map(m => m.date)
+            );
 
-            attendanceData = parseAttendance(messages, undefined, employeeNames, mappingPayload);
-            penaltyData = parsePenalty(messages, undefined, employeeNames, mappingPayload);
-            
-        } catch (parseErr) {
-            // 👇 FIX: Properly close the catch block here
-            return res.status(500).json({ error: 'Parser failed: ' + parseErr.message });
+            incomingMessages.forEach((message, index) => {
+                message.date = normalizedDates[index];
+            });
+        } catch (error) {
+            return res.status(500).json({
+                error: 'Parser failed: ' + error.message
+            });
         }
 
-        // 👇 THIS CODE SHOULD BE OUTSIDE THE TRY-CATCH
+        const history = await getAnalyzerHistory();
+        const existingHashes = new Set(history.map(message => message.hash));
+
+        const newMessages = [];
+        const incomingHashes = new Set();
+
+        for (const message of incomingMessages) {
+            const hash = getMessageHash(message);
+
+            if (existingHashes.has(hash) || incomingHashes.has(hash)) {
+                continue;
+            }
+
+            incomingHashes.add(hash);
+            newMessages.push({
+                ...message,
+                hash
+            });
+        }
+
+        const duplicateCount = incomingMessages.length - newMessages.length;
+
+        const completeHistory = sortAnalyzerMessages([
+            ...history,
+            ...newMessages
+        ]);
+
+        const parserMessages = completeHistory.map((message, index) => ({
+            id: String(index),
+            date: message.date,
+            time: message.time,
+            sender: message.sender,
+            message: message.message
+        }));
+
+        const attendanceData = parseAttendance(
+            parserMessages,
+            undefined,
+            employeeNames,
+            mappingPayload
+        );
+
+        const penaltyData = parsePenalty(
+            parserMessages,
+            undefined,
+            employeeNames,
+            mappingPayload
+        );
+
         const attendanceRecords = convertAttendance(attendanceData, mappings);
         const penaltyRecords = convertPenalty(penaltyData, mappings);
-        await autoAppendAliases(messages, mappings, employees);
 
-        const savedAttendance = await bulkUpsertAttendance(attendanceRecords);
-        const savedPenalty = await bulkReplacePenalty(penaltyRecords);
+        if (!isMock) {
+            await autoAppendAliases(parserMessages, mappings, employees);
+        }
+
+        const savedAttendance = await replaceAnalyzerAttendance(attendanceRecords);
+        const savedPenalty = await replaceAnalyzerPenalties(penaltyRecords);
+
+        let generatedFile = null;
+
+        if (newMessages.length) {
+            const generatedText = sortAnalyzerMessages(
+                [...newMessages]
+            ).map(formatGeneratedMessage).join('\n');
+
+            const buffer = Buffer.from(generatedText, 'utf8');
+            const fileName = `New Messages - ${new Date().toISOString().slice(0, 10)}.txt`;
+
+            if (isMock) {
+                const id = crypto.randomUUID();
+
+                const file = {
+                    _id: id,
+                    fileName,
+                    mimeType: 'text/plain',
+                    size: buffer.length,
+                    data: buffer,
+                    newMessageCount: newMessages.length,
+                    duplicateMessageCount: duplicateCount,
+                    createdAt: new Date()
+                };
+
+                mockStore.mockAnalyzerGeneratedFiles.set(id, file);
+
+                generatedFile = {
+                    id,
+                    fileName,
+                    size: buffer.length,
+                    newMessageCount: newMessages.length,
+                    duplicateMessageCount: duplicateCount
+                };
+            } else {
+                const file = await AnalyzerGeneratedFile.create({
+                    fileName,
+                    mimeType: 'text/plain',
+                    size: buffer.length,
+                    data: buffer,
+                    newMessageCount: newMessages.length,
+                    duplicateMessageCount: duplicateCount
+                });
+
+                generatedFile = {
+                    id: String(file._id),
+                    fileName,
+                    size: file.size,
+                    newMessageCount: file.newMessageCount,
+                    duplicateMessageCount: file.duplicateMessageCount
+                };
+            }
+        }
+
+        if (newMessages.length) {
+            if (isMock) {
+                newMessages.forEach(message => {
+                    mockStore.mockAnalyzerMessages.set(message.hash, {
+                        ...message,
+                        createdAt: new Date()
+                    });
+                });
+            } else {
+                await AnalyzerMessage.insertMany(
+                    newMessages.map(message => ({
+                        hash: message.hash,
+                        date: message.date,
+                        time: message.time,
+                        sender: message.sender,
+                        message: message.message
+                    })),
+                    { ordered: false }
+                );
+            }
+        }
 
         const io = req.app.get('io');
-        if (io) io.emit('state_changed', { type: 'coco_import' });
+
+        if (io) {
+            io.emit('state_changed', { type: 'coco_import' });
+            io.emit('state_changed', { type: 'analyzer_files' });
+        }
 
         return res.json({
             success: true,
@@ -413,10 +786,18 @@ router.post('/', async (req, res, next) => {
             penaltyRows: penaltyRecords.length,
             savedAttendance,
             savedPenalty,
-            meta: { rows: messages.length, attendanceRows: attendanceData.length, penaltyRows: penaltyData.length }
+            newMessages: newMessages.length,
+            duplicateMessages: duplicateCount,
+            totalMessages: completeHistory.length,
+            generatedFile,
+            meta: {
+                rows: parserMessages.length,
+                attendanceRows: attendanceData.length,
+                penaltyRows: penaltyData.length
+            }
         });
-    } catch (e) { 
-        next(e); 
+    } catch (error) {
+        next(error);
     }
 });
 
@@ -426,21 +807,83 @@ router.delete('/', async (req, res, next) => {
         if (!shouldUseMockStore() && !(await ensurePersistentStore())) {
             return await respondStorageUnavailable(res);
         }
-        
-        // Delete both Attendance and Penalty records
-        const atDel = await AttendanceRecord.deleteMany({ source: 'coco_analyze' });
-        const penDel = await PenaltyRecord.deleteMany({ source: 'coco_penalty' });
-        
+
+        let deletedAttendance = 0;
+        let deletedPenalty = 0;
+
+        if (shouldUseMockStore()) {
+            deletedAttendance = mockStore.mockAnalyzerAttendance.size;
+            deletedPenalty = mockStore.mockAnalyzerPenalties.size;
+
+            mockStore.mockAnalyzerAttendance.clear();
+            mockStore.mockAnalyzerPenalties.clear();
+            mockStore.mockAnalyzerMessages.clear();
+            mockStore.mockAnalyzerGeneratedFiles.clear();
+
+            for (const [date, employees] of Object.entries(mockStore.mockAttendance)) {
+                for (const [id, record] of Object.entries(employees)) {
+                    if (record?.isCoco) {
+                        delete employees[id];
+                    }
+                }
+
+                if (Object.keys(employees).length === 0) {
+                    delete mockStore.mockAttendance[date];
+                }
+            }
+        } else {
+            const attendanceResult = await AttendanceRecord.deleteMany({
+                source: 'coco_analyze'
+            });
+
+            const penaltyResult = await PenaltyRecord.deleteMany({
+                source: 'coco_penalty'
+            });
+
+            await AnalyzerMessage.deleteMany({});
+            await AnalyzerGeneratedFile.deleteMany({});
+
+            deletedAttendance = attendanceResult.deletedCount || 0;
+            deletedPenalty = penaltyResult.deletedCount || 0;
+        }
+
         const io = req.app.get('io');
-        if (io) io.emit('state_changed', { type: 'coco_import' });
-        
-        return res.json({ 
-            success: true, 
-            deletedAttendance: atDel.deletedCount,
-            deletedPenalty: penDel.deletedCount
+
+        if (io) {
+            io.emit('state_changed', { type: 'coco_import' });
+            io.emit('state_changed', { type: 'analyzer_files' });
+        }
+
+        return res.json({
+            success: true,
+            deletedAttendance,
+            deletedPenalty,
+            clearedHistory: true,
+            clearedGeneratedFiles: true
         });
-    } catch (e) { next(e); }
+    } catch (error) {
+        next(error);
+    }
 });
+
+router.get('/check', async (req, res, next) => {
+    try {
+        if (!shouldUseMockStore() && !(await ensurePersistentStore())) {
+            return await respondStorageUnavailable(res);
+        }
+
+        const count = shouldUseMockStore()
+            ? mockStore.mockAnalyzerAttendance.size
+            : await AttendanceRecord.countDocuments({
+                source: 'coco_analyze'
+            });
+
+        return res.json({ hasData: count > 0 });
+    } catch (error) {
+        next(error);
+    }
+});
+
 
 // GET route to check if COCO data exists
 router.get('/check', async (req, res, next) => {

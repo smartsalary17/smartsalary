@@ -1,6 +1,11 @@
 let mockEmployees = [];
 const mockEmployeeAssets = new Map();
 const mockAnalyzerFiles = new Map();
+const mockAnalyzerMessages = new Map();
+const mockAnalyzerGeneratedFiles = new Map();
+const mockAnalyzerAttendance = new Map();
+const mockAnalyzerPenalties = new Map();
+const mockNameMappings = [];
 
 let mockAttendance = {};
 let mockRules = {
@@ -16,4 +21,15 @@ let mockRules = {
     summaryDates: []
 };
 
-module.exports = { mockEmployees, mockEmployeeAssets, mockAttendance, mockRules, mockAnalyzerFiles };
+module.exports = {
+    mockEmployees,
+    mockEmployeeAssets,
+    mockAttendance,
+    mockRules,
+    mockAnalyzerFiles,
+    mockAnalyzerMessages,
+    mockAnalyzerGeneratedFiles,
+    mockAnalyzerAttendance,
+    mockAnalyzerPenalties,
+    mockNameMappings
+};
