@@ -29,6 +29,7 @@ const rulesRouter = require('./routes/rules').route;
 const systemRouter = require('./routes/system').route;
 const analyzerRouter = require('./routes/analyzer').route;
 const attendanceReportRouter = require('./routes/attendanceReport').route;
+const exportRouter = require('./routes/export').route;
 const penaltyReportRouter = require('./routes/penaltyReport').route;
 const nameMappingsRouter = require('./routes/nameMappings').route;
 const cocoAttendanceRouter = require('./routes/cocoAttendance').route;
@@ -65,6 +66,7 @@ app.use('/api/attendance-reminder-settings', attendanceReminderSettingsRouter);
 app.use('/api/coco-attendance', cocoAttendanceRouter);
 app.use('/api/analyzer', analyzerRouter);
 app.use('/api/attendance-report', attendanceReportRouter);
+app.use('/api/export', exportRouter);
 app.use('/api/penalty-report', penaltyReportRouter);
 app.use('/api/name-mappings', nameMappingsRouter);
 
@@ -95,5 +97,5 @@ server.on('error', (error) => {
 });
 
 server.listen(PORT, () => {
-    console.log(`🚀 MERN Backend ACTIVE at http://localhost:${PORT}`);
+    console.log(`ðŸš€ MERN Backend ACTIVE at http://localhost:${PORT}`);
 });

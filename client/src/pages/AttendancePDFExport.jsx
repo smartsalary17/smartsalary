@@ -1,8 +1,6 @@
 ﻿import React, { useState, useEffect, useMemo } from 'react';
 import { Download, Loader2, FileText, CheckSquare, Square } from 'lucide-react';
 import { API_BASE, MONTHS } from '../context/workforceShared';
-import jsPDF from 'jspdf';
-import autoTable from 'jspdf-autotable';
 
 function transformBiometric(attendanceMap, employees) {
     const records = [];
@@ -190,108 +188,71 @@ const previewData = useMemo(() => {
     }).filter(Boolean);
 }, [selectedEmpIds, selectionEmployees, attRecords, dataSource, month, year]);
 
-    const generatePDF = () => {
-        if (selectedEmpIds.length === 0) return alert("Please select at least one employee.");
-        setGenerating(true);
-        try {
-            const doc = new jsPDF('l', 'mm', 'a4');
-            const pageWidth = doc.internal.pageSize.getWidth();
-            const pageHeight = doc.internal.pageSize.getHeight();
-            
-            let currentY = 15; 
+const generatePDF = async () => {
+    if (selectedEmpIds.length === 0) {
+        return alert("Please select at least one employee.");
+    }
 
-            doc.setFontSize(18);
-            doc.setFont('helvetica', 'bold');
-            doc.setTextColor(30, 41, 59);
-            doc.text("SMART SALARY", 14, 15);
-            
-            doc.setFontSize(10);
-            doc.setFont('helvetica', 'normal');
-            doc.setTextColor(100, 116, 139);
-            doc.text("Microbotware Technology", 14, 21);
+    const selectedEmployees = selectedEmpIds
+        .map(id => selectionEmployees.find(emp => String(emp.id) === String(id)))
+        .filter(Boolean)
+        .map(emp => ({
+            id: String(emp.id),
+            name: String(emp.name || '').trim()
+        }));
 
-            doc.setFontSize(16);
-            doc.setFont('helvetica', 'bold');
-            doc.setTextColor(30, 41, 59);
-            doc.text(`ATTENDANCE REPORT - ${dataSource === 'system' ? 'BIOMETRIC' : 'WHATSAPP'}`, pageWidth - 14, 15, { align: 'right' });
-            
-            doc.setFontSize(11);
-            doc.setFont('helvetica', 'normal');
-            doc.setTextColor(100, 116, 139);
-            doc.text(`${MONTHS[month - 1]} ${year}`, pageWidth - 14, 21, { align: 'right' });
+    if (selectedEmployees.length === 0) {
+        return alert("No valid employees selected.");
+    }
 
-            doc.setDrawColor(198, 63, 63);
-            doc.setLineWidth(0.5);
-            doc.line(14, 26, pageWidth - 14, 26);
-            
-            currentY = 33;
+    setGenerating(true);
 
-            previewData.forEach(({ emp, records, stats, dates }) => {
-                if (currentY > pageHeight - 65) {
-                    doc.addPage();
-                    currentY = 15;
-                }
+    try {
+        const token = localStorage.getItem('wf_auth_token');
 
-                // Top Header Block (OT ?????????????)
-                autoTable(doc, {
-                    startY: currentY,
-                    body: [
-                        [
-                            `Empcode`, String(emp.id), `Name`, emp.name, 
-                            `Present`, String(stats.P), `WO`, String(stats.WO), 
-                            `HL`, String(stats.HL), `LV`, String(stats.LV), 
-                            `Absent`, String(stats.A), 
-                            `Tot. Work`, formatTime(stats.workMins) // OT ?????????????
-                        ]
-                    ],
-                    theme: 'grid',
-                    styles: { fontSize: 7, cellPadding: 1.5, halign: 'left', textColor: [0, 0, 0], lineColor: [200, 200, 200], lineWidth: 0.1 },
-                    columnStyles: {
-                        0: { fontStyle: 'bold' }, 2: { fontStyle: 'bold' }, 4: { fontStyle: 'bold', textColor: [22, 163, 74] },
-                        6: { fontStyle: 'bold' }, 8: { fontStyle: 'bold' }, 10: { fontStyle: 'bold' },
-                        12: { fontStyle: 'bold', textColor: [220, 38, 38] }, 14: { fontStyle: 'bold' }
-                    }
-                });
+        const response = await fetch(`${API_BASE}/api/export/attendance-pdf`, {
+            method: 'POST',
+            headers: {
+                'Content-Type': 'application/json',
+                Authorization: `Bearer ${token}`
+            },
+            body: JSON.stringify({
+                source: dataSource,
+                month: Number(month),
+                year: Number(year),
+                employees: selectedEmployees
+            })
+        });
 
-                const dayRow = ['Day', ...dates.map(d => String(d))];
-                const dayNameRow = ['', ...records.map(r => r.dayName)];
-                const inRow = ['IN', ...records.map(r => r.in)];
-                const outRow = ['OUT', ...records.map(r => r.out)];
-                const workRow = ['WORK', ...records.map(r => r.work)];
-                const breakRow = ['Break', ...records.map(r => r.break)];
-                const statusRow = ['Status', ...records.map(r => r.st)];
+        if (!response.ok) {
+            let message = 'Failed to generate PDF.';
 
-                // Main Table (OT Row ?????????????)
-                autoTable(doc, {
-                    startY: doc.lastAutoTable.finalY,
-                    head: [dayRow, dayNameRow],
-                    body: [inRow, outRow, workRow, breakRow, statusRow], // OT Row ?????????????
-                    theme: 'grid',
-                    pageBreak: 'avoid',
-                    styles: { fontSize: 7, cellPadding: 1.5, halign: 'center', textColor: [0, 0, 0], lineColor: [200, 200, 200], lineWidth: 0.1, overflow: 'linebreak' },
-                    headStyles: { fillColor: [255, 255, 255], textColor: [0, 0, 0], fontStyle: 'normal', halign: 'center' },
-                    columnStyles: { 
-                        0: { fontStyle: 'bold', halign: 'center', cellWidth: 15 } 
-                    },
-                    didParseCell: function (data) {
-                        // Status row is now index 4 (0:IN, 1:OUT, 2:WORK, 3:Break, 4:Status)
-                        if (data.row.index === 4 && data.section === 'body') { 
-                            if (data.cell.text[0] === 'P') data.cell.styles.textColor = [22, 163, 74];
-                            else if (data.cell.text[0] === 'A') data.cell.styles.textColor = [220, 38, 38];
-                            else if (data.cell.text[0] === 'WO') data.cell.styles.textColor = [99, 102, 241];
-                            data.cell.styles.fontStyle = 'bold';
-                        }
-                    }
-                });
+            try {
+                const errorData = await response.json();
+                message = errorData.error || message;
+            } catch (_) {}
 
-                currentY = doc.lastAutoTable.finalY + 8; 
-            });
-            
-            doc.save(`Attendance_Report_${dataSource === 'system' ? 'Biometric' : 'Whatsapp'}_${MONTHS[month - 1]}_${year}.pdf`);
-        } catch (err) {
-            console.error(err); alert("Failed to generate PDF.");
-        } finally { setGenerating(false); }
-    };
+            throw new Error(message);
+        }
+
+        const blob = await response.blob();
+        const downloadUrl = window.URL.createObjectURL(blob);
+        const link = document.createElement('a');
+
+        link.href = downloadUrl;
+        link.download = `Attendance_Report_${dataSource === 'system' ? 'Biometric' : 'Whatsapp'}_${MONTHS[month - 1]}_${year}.pdf`;
+
+        document.body.appendChild(link);
+        link.click();
+        link.remove();
+
+        setTimeout(() => window.URL.revokeObjectURL(downloadUrl), 5000);
+    } catch (err) {
+        alert(err.message || 'Failed to generate PDF.');
+    } finally {
+        setGenerating(false);
+    }
+};
 
     return (
         <div className="pg active export-layout" style={{ display: 'flex', gap: '20px', height: 'calc(100vh - 120px)', alignItems: 'flex-start' }}>
