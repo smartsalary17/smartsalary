@@ -97,5 +97,5 @@ server.on('error', (error) => {
 });
 
 server.listen(PORT, () => {
-    console.log(`ðŸš€ MERN Backend ACTIVE at http://localhost:${PORT}`);
+    console.log(`MERN Backend ACTIVE at http://localhost:${PORT}`);
 });
