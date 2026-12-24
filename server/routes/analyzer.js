@@ -1,4 +1,4 @@
-﻿const express = require('express');
+const express = require('express');
 const AttendanceRecord = require('../models/AttendanceRecord');
 const PenaltyRecord = require('../models/PenaltyRecord');
 const NameMapping = require('../models/NameMapping');
@@ -318,14 +318,34 @@ router.post('/files', async (req, res, next) => {
             return res.status(400).json({ error: 'Invalid file size or data.' });
         }
 
+        const contentHash = crypto.createHash('sha256').update(buffer).digest('hex');
+
         const fileData = {
             fileName: safeName,
             mimeType: 'text/plain',
             size: buffer.length,
+            contentHash,
             data: buffer
         };
 
         if (shouldUseMockStore()) {
+            for (const existing of mockAnalyzerFiles.values()) {
+                const existingBuffer = Buffer.isBuffer(existing.data)
+                    ? existing.data
+                    : Buffer.from(existing.data || []);
+
+                if (
+                    existing.contentHash === contentHash ||
+                    (existing.size === buffer.length && existingBuffer.equals(buffer))
+                ) {
+                    return res.status(200).json({
+                        success: true,
+                        duplicate: true,
+                        message: 'This file has already been uploaded.'
+                    });
+                }
+            }
+
             const id = crypto.randomUUID();
             mockAnalyzerFiles.set(id, {
                 _id: id,
@@ -349,6 +369,31 @@ router.post('/files', async (req, res, next) => {
             return await respondStorageUnavailable(res);
         }
 
+        const existing = await AnalyzerFile.findOne({ contentHash }).select('_id');
+
+        if (existing) {
+            return res.status(200).json({
+                success: true,
+                duplicate: true,
+                message: 'This file has already been uploaded.'
+            });
+        }
+
+        const legacyFiles = await AnalyzerFile.find({
+            contentHash: { $exists: false },
+            size: buffer.length
+        }).select('+data');
+
+        for (const existingFile of legacyFiles) {
+            if (Buffer.from(existingFile.data).equals(buffer)) {
+                return res.status(200).json({
+                    success: true,
+                    duplicate: true,
+                    message: 'This file has already been uploaded.'
+                });
+            }
+        }
+
         const saved = await AnalyzerFile.create(fileData);
 
         req.app.get('io').emit('state_changed', { type: 'analyzer_files' });
@@ -362,10 +407,17 @@ router.post('/files', async (req, res, next) => {
             }
         });
     } catch (e) {
+        if (e && e.code === 11000) {
+            return res.status(200).json({
+                success: true,
+                duplicate: true,
+                message: 'This file has already been uploaded.'
+            });
+        }
+
         next(e);
     }
 });
-
 // List uploaded original files
 router.get('/files', async (req, res, next) => {
     try {

@@ -26,8 +26,6 @@ const Analyzer = ({ setPage }) => {
 
     const [text, setText] = useState(() => localStorage.getItem('analyzer_text') || '');
 const [uploadedFiles, setUploadedFiles] = useState([]);
-const [generatedFiles, setGeneratedFiles] = useState([]);
-const [previewFile, setPreviewFile] = useState(null);
 const [uploading, setUploading] = useState(false);
     
     const [loading, setLoading] = useState(false);
@@ -77,27 +75,13 @@ useEffect(() => {
         }
     };
 
-    const loadGeneratedFiles = async () => {
-        try {
-            const res = await fetch(API_BASE + '/api/analyzer/generated-files', { headers });
-            const data = await res.json();
-            if (!res.ok) throw new Error(data.error || 'Failed to load generated files.');
-            if (active) setGeneratedFiles(data.files || []);
-        } catch (err) {
-            if (active) showToast(err.message || 'Unable to load generated files.', 'error');
-        }
-    };
-
     checkDb();
     loadFiles();
-    loadGeneratedFiles();
     window.addEventListener('analyzer-files-updated', loadFiles);
-    window.addEventListener('analyzer-files-updated', loadGeneratedFiles);
 
     return () => {
         active = false;
         window.removeEventListener('analyzer-files-updated', loadFiles);
-        window.removeEventListener('analyzer-files-updated', loadGeneratedFiles);
     };
 }, [showToast]);
 
@@ -174,6 +158,10 @@ const handleFiles = async (e) => {
             const data = await res.json();
             if (!res.ok) throw new Error(data.error || `Failed to upload ${file.name}.`);
 
+            if (data.duplicate) {
+                showToast(file.name + ' already exists with the same content.', 'info');
+                continue;
+            }
             if (existing) {
                 const deleteRes = await fetch(
                     `${API_BASE}/api/analyzer/files/${encodeURIComponent(existing.id)}`,
@@ -249,64 +237,6 @@ const downloadFile = async (file) => {
     }
 };
 
-const getGeneratedFile = async (file) => {
-    const res = await fetch(
-        `${API_BASE}/api/analyzer/generated-files/${encodeURIComponent(file.id)}`,
-        { headers: getAnalyzerHeaders() }
-    );
-
-    if (!res.ok) {
-        const data = await res.json();
-        throw new Error(data.error || 'Unable to open generated file.');
-    }
-
-    return await res.text();
-};
-
-const previewGeneratedFile = async (file) => {
-    try {
-        const content = await getGeneratedFile(file);
-        setPreviewFile({ ...file, content });
-    } catch (err) {
-        showToast(err.message || 'Preview failed.', 'error');
-    }
-};
-
-const downloadGeneratedFile = async (file) => {
-    try {
-        const content = await getGeneratedFile(file);
-        const blob = new Blob([content], { type: 'text/plain;charset=utf-8' });
-        const url = URL.createObjectURL(blob);
-        const link = document.createElement('a');
-        link.href = url;
-        link.download = file.fileName;
-        document.body.appendChild(link);
-        link.click();
-        link.remove();
-        window.setTimeout(() => URL.revokeObjectURL(url), 1000);
-    } catch (err) {
-        showToast(err.message || 'Download failed.', 'error');
-    }
-};
-
-const removeGeneratedFile = async (file) => {
-    try {
-        const res = await fetch(
-            `${API_BASE}/api/analyzer/generated-files/${encodeURIComponent(file.id)}`,
-            { method: 'DELETE', headers: getAnalyzerHeaders() }
-        );
-
-        const data = await res.json();
-        if (!res.ok) throw new Error(data.error || 'Failed to delete generated file.');
-
-        setGeneratedFiles(prev => prev.filter(item => item.id !== file.id));
-        if (previewFile?.id === file.id) setPreviewFile(null);
-        showToast(`${file.fileName} deleted. Duplicate history is retained.`, 'success');
-    } catch (err) {
-        showToast(err.message || 'Unable to delete generated file.', 'error');
-    }
-};
-
     const clearUpload = () => {
         setUploadedFiles([]);
         setResult(null);
@@ -325,8 +255,6 @@ const removeGeneratedFile = async (file) => {
 
     const clearAll = () => {
         setUploadedFiles([]);
-        setGeneratedFiles([]);
-        setPreviewFile(null);
         setText('');
         setResult(null);
         setError('');
@@ -424,15 +352,6 @@ const handleAnalyze = async () => {
 
         setResult(data);
         setHasDbData(true);
-        const generatedRes = await fetch(API_BASE + '/api/analyzer/generated-files', {
-            headers: getAnalyzerHeaders()
-        });
-        const generatedData = await generatedRes.json();
-        if (!generatedRes.ok) {
-            throw new Error(generatedData.error || 'Failed to refresh generated files.');
-        }
-        setGeneratedFiles(generatedData.files || []);
-
         showToast('Analysis completed and saved to Database!', 'success');
     } catch (err) {
         setError(err.message || 'Analysis failed.');
@@ -683,50 +602,6 @@ const handleAnalyze = async () => {
     </div>
 )}
 
-                            {generatedFiles.length > 0 && (
-                                <div style={{ marginTop: '0.5rem' }}>
-                                    <div style={{ marginBottom: '1rem' }}>
-                                        <h4 style={{ margin: 0, fontSize: '0.95rem', fontWeight: 700, color: 'var(--text-primary)' }}>Generated Files</h4>
-                                        <p style={{ margin: '4px 0 0', fontSize: '0.8rem', color: 'var(--text-secondary)' }}>Files containing only newly detected messages</p>
-                                    </div>
-                                    <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 280px), 1fr))', gap: '0.85rem' }}>
-                                        {generatedFiles.map(file => (
-                                            <div key={file.id} style={{ padding: '14px', background: 'var(--bg-secondary)', border: '1px solid var(--border-color)', borderRadius: '12px' }}>
-                                                <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
-                                                    <FileText size={21} color="var(--primary)" />
-                                                    <div style={{ flex: 1, minWidth: 0 }}>
-                                                        <p title={file.fileName} style={{ margin: 0, fontSize: '0.88rem', fontWeight: 600, color: 'var(--text-primary)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{file.fileName}</p>
-                                                        <p style={{ margin: '5px 0 0', fontSize: '0.75rem', color: 'var(--text-secondary)' }}>{file.newMessageCount || 0} new · {file.duplicateMessageCount || 0} duplicate</p>
-                                                    </div>
-                                                </div>
-                                                <div style={{ display: 'flex', gap: '8px', marginTop: '12px' }}>
-                                                    <button onClick={() => previewGeneratedFile(file)} style={{ flex: 1, padding: '8px', border: '1px solid var(--border-color)', borderRadius: '8px', background: 'var(--card-bg)', color: 'var(--text-primary)', cursor: 'pointer' }}>Preview</button>
-                                                    <button onClick={() => downloadGeneratedFile(file)} title="Download file" style={{ padding: '8px 10px', border: '1px solid var(--border-color)', borderRadius: '8px', background: 'var(--card-bg)', color: 'var(--primary)', cursor: 'pointer' }}><Download size={16} /></button>
-                                                    <button onClick={() => setConfirmAction({
-                                                        isOpen: true,
-                                                        title: 'Delete Generated File?',
-                                                        message: `Delete "${file.fileName}"? Duplicate history will be retained.`,
-                                                        confirmText: 'Yes, Delete',
-                                                        onConfirm: async () => {
-                                                            setConfirmAction(prev => ({ ...prev, isOpen: false }));
-                                                            await removeGeneratedFile(file);
-                                                        }
-                                                    })} title="Delete generated file" style={{ padding: '8px 10px', border: '1px solid rgba(239,68,68,0.18)', borderRadius: '8px', background: 'rgba(239,68,68,0.08)', color: 'var(--danger)', cursor: 'pointer' }}><Trash2 size={16} /></button>
-                                                </div>
-                                            </div>
-                                        ))}
-                                    </div>
-                                    {previewFile && (
-                                        <div style={{ marginTop: '1rem', padding: '1rem', border: '1px solid var(--border-color)', borderRadius: '12px', background: 'var(--bg-secondary)' }}>
-                                            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '1rem', marginBottom: '0.75rem' }}>
-                                                <strong style={{ color: 'var(--text-primary)', fontSize: '0.9rem' }}>{previewFile.fileName}</strong>
-                                                <button onClick={() => setPreviewFile(null)} title="Close preview" style={{ border: 'none', background: 'transparent', color: 'var(--text-secondary)', cursor: 'pointer' }}><X size={18} /></button>
-                                            </div>
-                                            <pre style={{ margin: 0, maxHeight: '320px', overflow: 'auto', whiteSpace: 'pre-wrap', overflowWrap: 'anywhere', fontSize: '0.8rem', color: 'var(--text-primary)', fontFamily: 'monospace' }}>{previewFile.content}</pre>
-                                        </div>
-                                    )}
-                                </div>
-                            )}
                         </div>
                     )}
 
@@ -803,7 +678,7 @@ const handleAnalyze = async () => {
 
                 {/* Footer Action Bar */}
                 <div style={{ padding: '1.5rem 2rem', background: 'var(--bg-secondary)', borderTop: '1px solid var(--border-color)', display: 'flex', justifyContent: 'flex-end', gap: '1rem' }}>
-                    {(hasDbData || uploadedFiles.length > 0 || generatedFiles.length > 0 || text) && (
+                    {(hasDbData || uploadedFiles.length > 0 || text) && (
                         <button 
                             onClick={() => setShowClearModal(true)}
                             disabled={clearing || loading}
@@ -838,7 +713,7 @@ const handleAnalyze = async () => {
             <ConfirmModal
                 isOpen={showClearModal}
                 title="Delete Data?"
-                message="This will delete WhatsApp attendance and penalty data, original uploaded files, generated files, duplicate message history, and pasted text. Biometric data is not affected. Continue?"
+                message="This will delete all WhatsApp-analyzed attendance and penalty data (biometric data is not affected), remove all shared uploaded files, and clear the pasted text on this page. Continue?"
                 confirmText="Yes, Delete Data"
                 onConfirm={() => {
                     setShowClearModal(false);
@@ -864,5 +739,3 @@ const handleAnalyze = async () => {
 };
 
 export default Analyzer;
-
-
