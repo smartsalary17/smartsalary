@@ -1,4 +1,4 @@
-﻿:root, [data-theme="dark"] {
+:root, [data-theme="dark"] {
     color-scheme: dark;
     --primary: #6366f1;
     --primary-hover: #4f46e5;
@@ -833,7 +833,7 @@ button:active {
     color: #ffffff;
 }
 
-/* â”€â”€ Capture / Download JPEG mode â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€ */
+/* Capture / Download JPEG mode */
 .result-container.capturing {
     background: #ffffff !important;
     border: none !important;
