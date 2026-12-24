@@ -717,7 +717,7 @@ button:active {
 .action-row { margin-bottom: 2rem; }
 
 /* =============================================
-   SALARY STATEMENT RESULT SECTION â€” FIXED
+   SALARY STATEMENT RESULT SECTION — FIXED
    ============================================= */
 
 .result-container {
@@ -763,25 +763,25 @@ button:active {
     font-weight: 500;
 }
 
-/* Left label â€” dark gray, always readable */
+/* Left label — dark gray, always readable */
 .breakdown-item span:first-child {
     color: #374151;
     font-weight: 500;
 }
 
-/* Right value â€” default black */
+/* Right value — default black */
 .breakdown-item span:last-child {
     color: #111827;
     font-weight: 600;
 }
 
-/* Bonus rows â€” green */
+/* Bonus rows — green */
 .breakdown-item.bonus span:last-child {
     color: #16a34a;
     font-weight: 700;
 }
 
-/* Penalty rows â€” red */
+/* Penalty rows — red */
 .breakdown-item.penalty span:last-child {
     color: #dc2626;
     font-weight: 700;
