@@ -9,6 +9,7 @@ const {
     respondStorageUnavailable
 } = require('../config/db');
 const { generateAttendancePdf } = require('../services/attendancePdfService');
+const { generateSummaryPdf } = require('../services/summaryPdfService');
 
 const router = express.Router();
 
@@ -120,4 +121,29 @@ router.post('/attendance-pdf', async (req, res, next) => {
     }
 });
 
+
+router.post('/summary-pdf', async (req, res, next) => {
+    try {
+        const result = await generateSummaryPdf(req.body || {});
+
+        res.setHeader('Content-Type', 'application/pdf');
+        res.setHeader(
+            'Content-Disposition',
+            `attachment; filename="${result.filename}"`
+        );
+        res.setHeader('Content-Length', result.buffer.length);
+
+        return res.send(result.buffer);
+    } catch (error) {
+        if (error.status) {
+            return res.status(error.status).json({
+                success: false,
+                error: error.message,
+                code: error.code
+            });
+        }
+
+        return next(error);
+    }
+});
 module.exports = { route: router };
