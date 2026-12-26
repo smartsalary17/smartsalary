@@ -1,7 +1,6 @@
 ﻿import React, { useState, useEffect, useMemo, useRef } from 'react';
 import { Loader2, Table, CalendarCheck, FileText, CalendarDays, ChevronLeft, ChevronRight, Search } from 'lucide-react';
-import jsPDF from 'jspdf';
-import autoTable from 'jspdf-autotable';
+
 import { API_BASE, MONTHS, useWorkforce } from '../context/workforceShared';
 import AttendanceReport from './AttendanceReport';
 import { useToast } from '../context/ToastContext';
@@ -485,133 +484,79 @@ const Reports = () => {
             : [...current, employeeId]);
     };
 
-    const downloadSummaryPdf = () => {
+
+    const downloadSummaryPdf = async () => {
         if (!selectedSummaryEmployeeIds.length) {
             showToast('Select at least one employee in the summary table before downloading the PDF.', 'error');
             return;
         }
+
         if (!selectedSummaryDates.length) {
             showToast('Select at least one date before downloading the summary PDF.', 'error');
             return;
         }
+
         if (!selectedSummaryRows.length) {
             showToast('No summary data is available for this employee and date selection.', 'error');
             return;
         }
 
-        const selectedNames = selectedSummaryRows.map(row => row.name);
-        const zoneTotals = selectedSummaryRows.reduce((totals, row) => ({
-            c1: totals.c1 + row.c1,
-            c2: totals.c2 + row.c2,
-            c3: totals.c3 + row.c3
-        }), { c1: 0, c2: 0, c3: 0 });
-        const totalCheckIns = zoneTotals.c1 + zoneTotals.c2 + zoneTotals.c3;
-        const doc = new jsPDF('p', 'mm', 'a4');
-        const pageWidth = doc.internal.pageSize.getWidth();
-        const margin = 14;
-        const contentWidth = pageWidth - margin * 2;
+        try {
+            const token = localStorage.getItem('wf_auth_token');
 
-        doc.setFont('helvetica', 'bold');
-        doc.setFontSize(18);
-        doc.text('ATTENDANCE SUMMARY', pageWidth / 2, 17, { align: 'center' });
+            const response = await fetch(`${API_BASE}/api/export/summary-pdf`, {
+                method: 'POST',
+                headers: {
+                    'Content-Type': 'application/json',
+                    ...(token ? { Authorization: `Bearer ${token}` } : {})
+                },
+                body: JSON.stringify({
+                    source,
+                    month,
+                    year,
+                    dates: selectedSummaryDates,
+                    timeZones,
+                    employees: selectedSummaryRows.map(row => ({
+                        key: row.key,
+                        id: row.empId === '-' ? '' : String(row.empId),
+                        name: row.name
+                    }))
+                })
+            });
 
-        const metricTop = 25;
-        const metricGap = 4;
-        const metricWidth = (contentWidth - metricGap * 2) / 3;
-        const metrics = [
-            { label: 'EMPLOYEES', value: selectedSummaryRows.length },
-            { label: 'DATES RECORDED', value: selectedSummaryDates.length },
-            { label: 'TOTAL CHECK-INS', value: totalCheckIns }
-        ];
-        metrics.forEach((metric, index) => {
-            const x = margin + index * (metricWidth + metricGap);
-            doc.setFillColor(243, 244, 246);
-            doc.roundedRect(x, metricTop, metricWidth, 18, 1.5, 1.5, 'F');
-            doc.setTextColor(75, 85, 99);
-            doc.setFont('helvetica', 'bold');
-            doc.setFontSize(7);
-            doc.text(metric.label, x + 3, metricTop + 6);
-            doc.setTextColor(31, 41, 55);
-            doc.setFontSize(14);
-            doc.text(String(metric.value), x + 3, metricTop + 14);
-        });
-
-        const sectionTop = metricTop + 27;
-        doc.setTextColor(31, 41, 55);
-        doc.setFont('helvetica', 'normal');
-        doc.setFontSize(9);
-        const reportMonthLine = `Month: ${MONTHS[month - 1]} ${year}`;
-        doc.text(reportMonthLine, margin, sectionTop);
-
-        const grandTotalDays = zoneTotals.c1 + zoneTotals.c2 + zoneTotals.c3;
-        const body = selectedSummaryRows.map((row, index) => [
-            index + 1,
-            row.empId,
-            row.name,
-            row.c1 || 0,
-            row.c2 || 0,
-            row.c3 || 0,
-            row.c1 + row.c2 + row.c3
-        ]);
-        body.push([
-            '',
-            '',
-            'Grand Total',
-            zoneTotals.c1,
-            zoneTotals.c2,
-            zoneTotals.c3,
-            grandTotalDays
-        ]);
-
-        autoTable(doc, {
-            startY: sectionTop + 6,
-            head: [[
-                'S.No',
-                'Emp ID',
-                'Employee Name',
-                ...timeZones.map(zone => formatSummaryTime(zone.start)),
-                'Total Days'
-            ]],
-            body,
-            margin: { left: margin, right: margin },
-            styles: {
-                font: 'helvetica',
-                fontSize: 8,
-                cellPadding: 2.2,
-                lineColor: [203, 213, 225],
-                lineWidth: 0.2,
-                textColor: [31, 41, 55]
-            },
-            headStyles: {
-                fillColor: [45, 54, 64],
-                textColor: [255, 255, 255],
-                fontStyle: 'bold',
-                halign: 'center'
-            },
-            bodyStyles: { fillColor: [255, 255, 255] },
-            alternateRowStyles: { fillColor: [248, 250, 252] },
-            columnStyles: {
-                0: { cellWidth: 12, halign: 'center' },
-                1: { cellWidth: 22, halign: 'center' },
-                2: { cellWidth: 'auto' },
-                3: { cellWidth: 22, halign: 'center' },
-                4: { cellWidth: 22, halign: 'center' },
-                5: { cellWidth: 22, halign: 'center' },
-                6: { cellWidth: 22, halign: 'center' }
-            },
-            didParseCell: (data) => {
-                if (data.section === 'body' && data.row.index === body.length - 1) {
-                    data.cell.styles.fillColor = [229, 231, 235];
-                    data.cell.styles.fontStyle = 'bold';
-                }
+            if (!response.ok) {
+                const error = await response.json().catch(() => ({}));
+                throw new Error(error.error || 'Unable to generate summary PDF.');
             }
-        });
 
-        const safeName = selectedNames.length === 1
-            ? selectedNames[0].replace(/[\\/:*?"<>|]/g, '-').trim() || 'employee'
-            : 'selected-employees';
-        doc.save(`attendance-summary-${safeName}-${year}-${String(month).padStart(2, '0')}.pdf`);
+            const blob = await response.blob();
+
+            if (!blob.size || blob.type !== 'application/pdf') {
+                throw new Error('Invalid PDF response received from server.');
+            }
+
+            const disposition = response.headers.get('Content-Disposition');
+            const filenameMatch = disposition?.match(/filename="?([^";]+)"?/i);
+            const filename = filenameMatch?.[1] ||
+                `Summary_${year}_${String(month).padStart(2, '0')}.pdf`;
+
+            const url = window.URL.createObjectURL(blob);
+            const link = document.createElement('a');
+
+            link.href = url;
+            link.download = filename;
+            document.body.appendChild(link);
+            link.click();
+            link.remove();
+
+            window.URL.revokeObjectURL(url);
+
+            showToast('Summary PDF downloaded successfully.', 'success');
+        } catch (error) {
+            showToast(error.message || 'Failed to download summary PDF.', 'error');
+        }
     };
+
 
     const tabs = [
         { id: 'daily', label: 'Daily Attendance', icon: CalendarDays },
