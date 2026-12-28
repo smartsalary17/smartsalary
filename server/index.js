@@ -35,6 +35,7 @@ const nameMappingsRouter = require('./routes/nameMappings').route;
 const cocoAttendanceRouter = require('./routes/cocoAttendance').route;
 const schedulerRouter = require('./routes/scheduler').route;
 const attendanceReminderSettingsRouter = require('./routes/attendanceReminderSettings').route;
+const fcmRouter = require('./routes/fcm').route;
 
 const app = express();
 const server = http.createServer(app);
@@ -61,6 +62,7 @@ app.use('/api', verifyToken);
 
 app.use('/api/push', pushRouter);
 app.use('/api/attendance-reminder-settings', attendanceReminderSettingsRouter);
+app.use('/api/fcm', fcmRouter);
 
 // App routes
 app.use('/api/coco-attendance', cocoAttendanceRouter);
