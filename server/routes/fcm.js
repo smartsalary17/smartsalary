@@ -1,7 +1,10 @@
+
 const express = require('express');
+const crypto = require('crypto');
 const router = express.Router();
 
 const FcmInstallation = require('../models/FcmInstallation');
+const DeviceNotification = require('../models/DeviceNotification');
 const { ensurePersistentStore } = require('../config/db');
 const { sendFcmNotification } = require('../services/fcm');
 
@@ -17,50 +20,132 @@ const requireDatabase = async (res) => {
     return false;
 };
 
+const hashDeviceKey = (deviceKey) => {
+    if (
+        typeof deviceKey !== 'string' ||
+        !/^[a-f0-9]{64}$/i.test(deviceKey)
+    ) {
+        return null;
+    }
+
+    return crypto.createHash('sha256').update(deviceKey).digest('hex');
+};
+
+const verifyDeviceKey = (deviceKey, storedHash) => {
+    const suppliedHash = hashDeviceKey(deviceKey);
+
+    if (
+        !suppliedHash ||
+        typeof storedHash !== 'string' ||
+        !/^[a-f0-9]{64}$/i.test(storedHash)
+    ) {
+        return false;
+    }
+
+    return crypto.timingSafeEqual(
+        Buffer.from(suppliedHash, 'hex'),
+        Buffer.from(storedHash, 'hex')
+    );
+};
+
+const getAuthenticatedInstallation = async (fid, deviceKey) => {
+    const installation = await FcmInstallation.findOne({
+        fid
+    }).select('+deviceKeyHash');
+
+    if (
+        !installation ||
+        !verifyDeviceKey(deviceKey, installation.deviceKeyHash)
+    ) {
+        return null;
+    }
+
+    return installation;
+};
+
+
 router.post('/register', async (req, res, next) => {
     try {
-        const { fid, platform = 'android' } = req.body || {};
+        const {
+            fid,
+            platform = 'android',
+            deviceKey
+        } = req.body || {};
+
+        const headerDeviceKey = req.headers['x-device-key'];
 
         if (
             typeof fid !== 'string' ||
             !fid.trim() ||
             fid.length > 4096 ||
-            platform !== 'android'
+            platform !== 'android' ||
+            !hashDeviceKey(deviceKey) ||
+            headerDeviceKey !== deviceKey
         ) {
             return res.status(400).json({
-                error: 'Valid Android Firebase Installation ID required.'
+                error: 'Valid Android installation and device credentials required.'
             });
         }
 
         if (!(await requireDatabase(res))) return;
 
-        await FcmInstallation.findOneAndUpdate(
-            { fid: fid.trim() },
-            {
-                $set: {
-                    platform: 'android'
-                }
-            },
-            {
-                upsert: true,
-                new: true,
-                runValidators: true,
-                setDefaultsOnInsert: true
-            }
-        );
+        const normalizedFid = fid.trim();
 
-        res.status(201).json({
+        let installation = await FcmInstallation.findOne({
+            fid: normalizedFid
+        }).select('+deviceKeyHash');
+
+        if (!installation) {
+            try {
+                await FcmInstallation.create({
+                    fid: normalizedFid,
+                    platform: 'android',
+                    deviceKeyHash: hashDeviceKey(deviceKey)
+                });
+
+                return res.status(201).json({
+                    success: true,
+                    message: 'Firebase installation registered.'
+                });
+            } catch (error) {
+                if (error.code !== 11000) throw error;
+
+                installation = await FcmInstallation.findOne({
+                    fid: normalizedFid
+                }).select('+deviceKeyHash');
+
+                if (!installation) throw error;
+            }
+        }
+
+        if (!installation.deviceKeyHash) {
+            return res.status(409).json({
+                error: 'Legacy installation requires controlled migration.'
+            });
+        }
+
+        if (!verifyDeviceKey(deviceKey, installation.deviceKeyHash)) {
+            return res.status(409).json({
+                error: 'Installation is registered with different device credentials.'
+            });
+        }
+
+        installation.platform = 'android';
+        await installation.save();
+
+        return res.json({
             success: true,
-            message: 'Firebase installation registered.'
+            message: 'Firebase installation verified.'
         });
     } catch (error) {
         next(error);
     }
 });
 
-router.delete('/installation', async (req, res, next) => {
+router.get('/settings', async (req, res, next) => {
     try {
-        const { fid } = req.body || {};
+        const fid = req.query.fid;
+        const deviceKey = req.headers['x-device-key'];
 
         if (
             typeof fid !== 'string' ||
@@ -74,13 +159,160 @@ router.delete('/installation', async (req, res, next) => {
 
         if (!(await requireDatabase(res))) return;
 
-        const result = await FcmInstallation.deleteOne({
-            fid: fid.trim()
+        const installation = await getAuthenticatedInstallation(
+            fid.trim(),
+            deviceKey
+        );
+
+        if (!installation) {
+            return res.status(401).json({
+                error: 'Device authentication failed.'
+            });
+        }
+
+        res.json({
+            success: true,
+            enabled: installation.reminderEnabled,
+            hour: installation.reminderHour,
+            minute: installation.reminderMinute,
+            timezone: installation.timezone
+        });
+    } catch (error) {
+        next(error);
+    }
+});
+
+router.get('/notifications', async (req, res, next) => {
+    try {
+        const fid = req.query.fid;
+        const deviceKey = req.headers['x-device-key'];
+
+        if (
+            typeof fid !== 'string' ||
+            !fid.trim() ||
+            fid.length > 4096
+        ) {
+            return res.status(400).json({
+                error: 'Valid Firebase Installation ID required.'
+            });
+        }
+
+        if (!(await requireDatabase(res))) return;
+
+        const installation = await getAuthenticatedInstallation(
+            fid.trim(),
+            deviceKey
+        );
+
+        if (!installation) {
+            return res.status(401).json({
+                error: 'Device authentication failed.'
+            });
+        }
+
+        const notifications = await DeviceNotification.find({
+            fid: installation.fid,
+            status: 'sent'
+        })
+            .select('key date type title body sentAt readAt createdAt')
+            .sort({ createdAt: -1 })
+            .limit(100)
+            .lean();
+
+        res.json({
+            success: true,
+            notifications
+        });
+    } catch (error) {
+        next(error);
+    }
+});
+
+router.put('/settings', async (req, res, next) => {
+    try {
+        const { fid, enabled, hour, minute } = req.body || {};
+        const deviceKey = req.headers['x-device-key'];
+
+        if (
+            typeof fid !== 'string' ||
+            !fid.trim() ||
+            fid.length > 4096 ||
+            typeof enabled !== 'boolean' ||
+            !Number.isInteger(hour) || hour < 0 || hour > 23 ||
+            !Number.isInteger(minute) || minute < 0 || minute > 59
+        ) {
+            return res.status(400).json({
+                error: 'Invalid device reminder settings.'
+            });
+        }
+
+        if (!(await requireDatabase(res))) return;
+
+        const installation = await getAuthenticatedInstallation(
+            fid.trim(),
+            deviceKey
+        );
+
+        if (!installation) {
+            return res.status(401).json({
+                error: 'Device authentication failed.'
+            });
+        }
+
+        installation.reminderEnabled = enabled;
+        installation.reminderHour = hour;
+        installation.reminderMinute = minute;
+        installation.timezone = 'Asia/Kolkata';
+
+        await installation.save();
+
+        res.json({
+            success: true,
+            enabled: installation.reminderEnabled,
+            hour: installation.reminderHour,
+            minute: installation.reminderMinute,
+            timezone: installation.timezone
+        });
+    } catch (error) {
+        next(error);
+    }
+});
+
+router.delete('/installation', async (req, res, next) => {
+    try {
+        const { fid } = req.body || {};
+        const deviceKey = req.headers['x-device-key'];
+
+        if (
+            typeof fid !== 'string' ||
+            !fid.trim() ||
+            fid.length > 4096
+        ) {
+            return res.status(400).json({
+                error: 'Valid Firebase Installation ID required.'
+            });
+        }
+
+        if (!(await requireDatabase(res))) return;
+
+        const installation = await getAuthenticatedInstallation(
+            fid.trim(),
+            deviceKey
+        );
+
+        if (!installation) {
+            return res.status(401).json({
+                error: 'Device authentication failed.'
+            });
+        }
+
+        await FcmInstallation.deleteOne({
+            _id: installation._id
         });
 
         res.json({
             success: true,
-            removed: result.deletedCount > 0
+            removed: true
         });
     } catch (error) {
         next(error);
@@ -89,37 +321,42 @@ router.delete('/installation', async (req, res, next) => {
 
 router.post('/test', async (req, res, next) => {
     try {
-        if (!(await requireDatabase(res))) return;
+        const { fid } = req.body || {};
+        const deviceKey = req.headers['x-device-key'];
 
-        const installations = await FcmInstallation.find().lean();
-
-        if (!installations.length) {
-            return res.status(404).json({
-                error: 'No Android installations registered.'
+        if (
+            typeof fid !== 'string' ||
+            !fid.trim() ||
+            fid.length > 4096
+        ) {
+            return res.status(400).json({
+                error: 'Valid Firebase Installation ID required.'
             });
         }
 
-        const results = await Promise.allSettled(
-            installations.map(device =>
-                sendFcmNotification(device.fid, {
-                    title: 'SmartSalary Test',
-                    body: 'FCM notifications are working!',
-                    tag: 'smartsalary-test'
-                })
-            )
+        if (!(await requireDatabase(res))) return;
+
+        const installation = await getAuthenticatedInstallation(
+            fid.trim(),
+            deviceKey
         );
 
-        const sent = results.filter(
-            result => result.status === 'fulfilled'
-        ).length;
+        if (!installation) {
+            return res.status(401).json({
+                error: 'Device authentication failed.'
+            });
+        }
 
-        const failed = results.length - sent;
+        await sendFcmNotification(installation.fid, {
+            title: 'SmartSalary Test',
+            body: 'FCM notifications are working!',
+            tag: 'smartsalary-test'
+        });
 
         res.json({
-            success: sent > 0,
-            total: installations.length,
-            sent,
-            failed
+            success: true,
+            sent: 1,
+            failed: 0
         });
     } catch (error) {
         next(error);

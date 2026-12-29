@@ -12,6 +12,31 @@ const FcmInstallationSchema = new mongoose.Schema({
         type: String,
         enum: ['android'],
         default: 'android'
+    },
+    deviceKeyHash: {
+        type: String,
+        select: false,
+        default: null
+    },
+    reminderEnabled: {
+        type: Boolean,
+        default: true
+    },
+    reminderHour: {
+        type: Number,
+        default: 22,
+        min: 0,
+        max: 23
+    },
+    reminderMinute: {
+        type: Number,
+        default: 0,
+        min: 0,
+        max: 59
+    },
+    timezone: {
+        type: String,
+        default: 'Asia/Kolkata'
     }
 }, { timestamps: true });
 
