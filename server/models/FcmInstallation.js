@@ -10,7 +10,7 @@ const FcmInstallationSchema = new mongoose.Schema({
     },
     platform: {
         type: String,
-        enum: ['android'],
+        enum: ['android', 'web', 'ios'],
         default: 'android'
     },
     deviceKeyHash: {

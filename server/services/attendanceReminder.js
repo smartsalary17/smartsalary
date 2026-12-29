@@ -194,7 +194,7 @@ const sendDeviceReminder = async (device, date) => {
             title: NOTIFICATION_TITLE,
             body: NOTIFICATION_BODY,
             tag: `attendance-reminder-${date}`
-        });
+        }, device.platform);
 
         await DeviceNotification.updateOne(
             { _id: notification._id },
@@ -236,7 +236,7 @@ const runAttendanceReminder = async () => {
         config.enabled && isReminderDue(config, globalNow);
 
     const devices = await FcmInstallation.find({
-        platform: 'android',
+        platform: { $in: ['android', 'web', 'ios'] },
         reminderEnabled: { $ne: false }
     }).lean();
 

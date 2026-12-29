@@ -78,12 +78,12 @@ router.post('/register', async (req, res, next) => {
             typeof fid !== 'string' ||
             !fid.trim() ||
             fid.length > 4096 ||
-            platform !== 'android' ||
+            !['android', 'web', 'ios'].includes(platform) ||
             !hashDeviceKey(deviceKey) ||
             headerDeviceKey !== deviceKey
         ) {
             return res.status(400).json({
-                error: 'Valid Android installation and device credentials required.'
+                error: 'Valid installation platform and device credentials required.'
             });
         }
 
@@ -99,7 +99,7 @@ router.post('/register', async (req, res, next) => {
             try {
                 await FcmInstallation.create({
                     fid: normalizedFid,
-                    platform: 'android',
+                    platform,
                     deviceKeyHash: hashDeviceKey(deviceKey)
                 });
 
@@ -130,7 +130,7 @@ router.post('/register', async (req, res, next) => {
             });
         }
 
-        installation.platform = 'android';
+        installation.platform = platform;
         await installation.save();
 
         return res.json({
@@ -351,7 +351,7 @@ router.post('/test', async (req, res, next) => {
             title: 'SmartSalary Test',
             body: 'FCM notifications are working!',
             tag: 'smartsalary-test'
-        });
+        }, installation.platform);
 
         res.json({
             success: true,
