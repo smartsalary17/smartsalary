@@ -103,6 +103,29 @@ const syncAttendanceRecords = async (records = []) => {
     );
 };
 
+router.get('/years', async (req, res, next) => {
+    try {
+        if (!shouldUseMockStore() && !(await ensurePersistentStore())) {
+            return await respondStorageUnavailable(res);
+        }
+
+        const dates = shouldUseMockStore()
+            ? Object.keys(mockStore.mockAttendance)
+            : await Attendance.distinct('date');
+
+        const years = [...new Set(
+            dates
+                .map(date => String(date).match(/^(\d{4})-\d{2}-\d{2}$/)?.[1])
+                .filter(Boolean)
+                .map(Number)
+        )].sort((a, b) => a - b);
+
+        res.json({ availableYears: years });
+    } catch (e) {
+        next(e);
+    }
+});
+
 router.get('/', async (req, res, next) => {
     try {
         const { month, year } = req.query;

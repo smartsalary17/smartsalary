@@ -4,6 +4,30 @@ const { ensurePersistentStore, respondStorageUnavailable, shouldUseMockStore } =
 
 const router = express.Router();
 
+
+router.get('/months', async (req, res, next) => {
+    try {
+        if (!shouldUseMockStore() && !(await ensurePersistentStore())) {
+            return await respondStorageUnavailable(res);
+        }
+
+        const allDates = await AttendanceRecord.distinct('date');
+
+        const availableMonths = Array.from(
+            new Set(
+                allDates
+                    .map(date => String(date).slice(0, 7))
+                    .filter(date => /^\d{4}-\d{2}$/.test(date))
+            )
+        ).sort().reverse();
+
+        res.json({ availableMonths });
+    } catch (e) {
+        next(e);
+    }
+});
+
+
 router.get('/', async (req, res, next) => {
     try {
         if (!shouldUseMockStore() && !(await ensurePersistentStore())) {
