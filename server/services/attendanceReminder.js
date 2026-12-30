@@ -161,6 +161,7 @@ const sendWebPushNotifications = async (
     };
 };
 
+
 const sendDeviceReminder = async (device, date) => {
     const keyHash = crypto
         .createHash('sha256')
@@ -172,20 +173,57 @@ const sendDeviceReminder = async (device, date) => {
     let notification;
 
     try {
-        notification = await DeviceNotification.create({
-            fid: device.fid,
-            key,
-            date,
-            type: 'attendance-reminder',
-            title: NOTIFICATION_TITLE,
-            body: NOTIFICATION_BODY,
-            status: 'processing'
-        });
-    } catch (error) {
-        if (error.code === 11000) {
-            return 'duplicate';
-        }
+        notification = await DeviceNotification.findOneAndUpdate(
+            {
+                key,
+                $or: [
+                    {
+                        status: 'failed',
+                        updatedAt: {
+                            $lte: new Date(Date.now() - 5 * 60 * 1000)
+                        }
+                    },
+                    {
+                        status: 'processing',
+                        updatedAt: {
+                            $lte: new Date(Date.now() - 10 * 60 * 1000)
+                        }
+                    }
+                ]
+            },
+            {
+                $set: {
+                    status: 'processing',
+                    fid: device.fid,
+                    date,
+                    type: 'attendance-reminder',
+                    title: NOTIFICATION_TITLE,
+                    body: NOTIFICATION_BODY,
+                    sentAt: null
+                }
+            },
+            { new: true }
+        );
 
+        if (!notification) {
+            try {
+                notification = await DeviceNotification.create({
+                    fid: device.fid,
+                    key,
+                    date,
+                    type: 'attendance-reminder',
+                    title: NOTIFICATION_TITLE,
+                    body: NOTIFICATION_BODY,
+                    status: 'processing'
+                });
+            } catch (error) {
+                if (error.code === 11000) {
+                    return 'duplicate';
+                }
+                throw error;
+            }
+        }
+    } catch (error) {
         throw error;
     }
 
@@ -220,6 +258,7 @@ const sendDeviceReminder = async (device, date) => {
         return 'failed';
     }
 };
+
 
 const runAttendanceReminder = async () => {
     if (!(await ensurePersistentStore())) {

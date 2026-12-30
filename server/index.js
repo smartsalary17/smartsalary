@@ -17,8 +17,10 @@ const path = require('path');
 const { Server } = require('socket.io');
 const cron = require('node-cron');
 const { syncBiometricAttendance } = require('./services/biometricSync');
+const { runAttendanceReminder } = require('./services/attendanceReminder');
 
 const { initDB } = require('./config/db');
+
 const errorHandler = require('./middlewares/errorHandler');
 const verifyToken = require('./middlewares/auth');
 
@@ -46,6 +48,17 @@ app.set('io', io);
 const PORT = Number(process.env.PORT) || 3000;
 
 initDB();
+
+cron.schedule('* * * * *', async () => {
+    try {
+        await runAttendanceReminder();
+    } catch (error) {
+        console.error('Attendance reminder cron failed:', error.message);
+    }
+}, {
+    timezone: 'Asia/Kolkata',
+    noOverlap: true
+});
 
 app.use(cors());
 app.use(express.json({ limit: '10mb' }));
