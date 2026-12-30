@@ -105,6 +105,7 @@ const BulkAttendanceTable = ({ onOpenReport }) => {
         return employees.map(emp => ({
             id: emp.id,
             name: emp.name,
+            empCode: emp.empCode || emp.empcode || emp.employeeCode || emp.employee_code || emp.code || emp.id,
             status: selectedDateAttendance[emp.id]?.status || '',
             time: ['absent', 'weekoff'].includes(selectedDateAttendance[emp.id]?.status) ? '' : (selectedDateAttendance[emp.id]?.time || emp.checkin || '09:00'),
             outTime: selectedDateAttendance[emp.id]?.status === 'absent' ? '' : (selectedDateAttendance[emp.id]?.outTime || ''),
@@ -440,7 +441,19 @@ if ('status' in fields) {
 
     return (
         <div className="card" style={{ marginBottom: '1.5rem' }}>
-            <div className="ch" style={{ flexWrap: 'wrap', gap: '15px' }}>
+            <div
+                className="ch"
+                style={{
+                    flexWrap: 'wrap',
+                    gap: '15px',
+                    position: 'sticky',
+                    top: '72px',
+                    zIndex: 21,
+                    background: 'var(--card-bg)',
+                    paddingTop: '12px',
+                    boxShadow: '0 8px 14px -14px rgba(15, 23, 42, 0.8)'
+                }}
+            >
                 <div style={{ display: 'flex', alignItems: 'center', gap: '12px', flexWrap: 'wrap' }}>
                     <span className="ct">Bulk Attendance Marking</span>
                     {isLocked ? (
@@ -501,7 +514,10 @@ if ('status' in fields) {
                     <div key={emp.id} className="bulk-employee-card" style={{ background: 'var(--card-bg)', border: '1px solid var(--border-color)', borderRadius: '16px', padding: '16px', display: 'flex', flexDirection: 'column', gap: '15px', boxShadow: '0 4px 6px -1px rgba(0, 0, 0, 0.1), 0 2px 4px -1px rgba(0, 0, 0, 0.06)' }}>
                         <div style={{ display: 'flex', alignItems: 'center', gap: '12px', borderBottom: '1px solid rgba(148, 163, 184, 0.2)', paddingBottom: '12px' }}>
                             <div className="av">{emp.name[0]}</div>
-                            <span style={{ fontWeight: 'bold', fontSize: '1.05rem', color: 'var(--text-primary)' }}>{emp.name}</span>
+                            <div style={{ display: 'flex', flexDirection: 'column', minWidth: 0 }}>
+                                <span style={{ fontWeight: 'bold', fontSize: '1.05rem', color: 'var(--text-primary)' }}>{emp.name}</span>
+                                <span style={{ fontSize: '0.78rem', color: 'var(--text-secondary)', marginTop: '2px' }}>Emp Id: {emp.empCode}</span>
+                            </div>
                         </div>
                         
                         <div style={{ display: 'flex', gap: '6px', alignItems: 'center', flexWrap: 'wrap' }}>
