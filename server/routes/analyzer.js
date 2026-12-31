@@ -1,4 +1,4 @@
-const express = require('express');
+﻿const express = require('express');
 const AttendanceRecord = require('../models/AttendanceRecord');
 const PenaltyRecord = require('../models/PenaltyRecord');
 const NameMapping = require('../models/NameMapping');
@@ -660,13 +660,6 @@ router.post('/', async (req, res, next) => {
         const employeeNames = employees.map(e => e.name).filter(Boolean);
         const mappings = await getAnalyzerMappings();
 
-        const mappingPayload = mappings.map(m => ({
-            id: m._id || m.id,
-            employeeName: m.employeeName,
-            empId: m.empId,
-            aliases: m.aliases || []
-        }));
-
         let incomingMessages;
 
         try {
@@ -726,26 +719,44 @@ router.post('/', async (req, res, next) => {
             message: message.message
         }));
 
+        if (!isMock) {
+            await autoAppendAliases(parserMessages, mappings, employees);
+        }
+
+        const updatedMappings = isMock
+            ? mappings
+            : await getAnalyzerMappings();
+
+        const updatedMappingPayload = updatedMappings.map(m => ({
+            id: m._id || m.id,
+            employeeName: m.employeeName,
+            empId: m.empId,
+            aliases: m.aliases || []
+        }));
+
         const attendanceData = parseAttendance(
             parserMessages,
             undefined,
             employeeNames,
-            mappingPayload
+            updatedMappingPayload
         );
 
         const penaltyData = parsePenalty(
             parserMessages,
             undefined,
             employeeNames,
-            mappingPayload
+            updatedMappingPayload
         );
 
-        const attendanceRecords = convertAttendance(attendanceData, mappings);
-        const penaltyRecords = convertPenalty(penaltyData, mappings);
+        const attendanceRecords = convertAttendance(
+            attendanceData,
+            updatedMappings
+        );
 
-        if (!isMock) {
-            await autoAppendAliases(parserMessages, mappings, employees);
-        }
+        const penaltyRecords = convertPenalty(
+            penaltyData,
+            updatedMappings
+        );
 
         const savedAttendance = await replaceAnalyzerAttendance(attendanceRecords);
         const savedPenalty = await replaceAnalyzerPenalties(penaltyRecords);
