@@ -168,7 +168,11 @@ const sendDeviceReminder = async (device, date) => {
         .update(device.fid)
         .digest('hex');
 
-    const key = `attendance-reminder:${date}:${keyHash}`;
+    const reminderHour = device.reminderHour ?? 22;
+    const reminderMinute = device.reminderMinute ?? 0;
+    const reminderTime = `${String(reminderHour).padStart(2, '0')}:${String(reminderMinute).padStart(2, '0')}`;
+
+    const key = `attendance-reminder:${date}:${keyHash}:${reminderTime}`;
 
     let notification;
 
@@ -231,7 +235,7 @@ const sendDeviceReminder = async (device, date) => {
         await sendFcmNotification(device.fid, {
             title: NOTIFICATION_TITLE,
             body: NOTIFICATION_BODY,
-            tag: `attendance-reminder-${date}`
+            tag: `attendance-reminder-${date}-${reminderTime.replace(':', '')}`
         }, device.platform);
 
         await DeviceNotification.updateOne(
