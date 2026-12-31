@@ -8,7 +8,7 @@ const PenaltyReport = () => {
     const [year, setYear] = useState(now.getFullYear());
     const [records, setRecords] = useState([]);
     const [aggregated, setAggregated] = useState([]);
-    const [loading, setLoading] = useState(false);
+    const [loading, setLoading] = useState(true);
     const [error, setError] = useState('');
     const [search, setSearch] = useState('');
     const [view, setView] = useState('overall');
@@ -76,7 +76,22 @@ const PenaltyReport = () => {
                 </div>
 
                 {loading ? (
-                    <div style={{ textAlign: 'center', padding: '3rem' }}><Loader2 size={24} style={{ animation: 'spin 1s linear infinite' }} /></div>
+                    <div
+                        role="status"
+                        aria-live="polite"
+                        style={{
+                            minHeight: '240px',
+                            display: 'flex',
+                            flexDirection: 'column',
+                            alignItems: 'center',
+                            justifyContent: 'center',
+                            gap: '0.75rem',
+                            color: 'var(--text-secondary)'
+                        }}
+                    >
+                        <Loader2 size={32} color="var(--primary)" className="animate-spin" />
+                        <span>Loading penalties...</span>
+                    </div>
                 ) : error ? (
                     <div style={{ color: 'var(--danger)', padding: '1rem' }}>{error}</div>
                 ) : view === 'overall' ? (
