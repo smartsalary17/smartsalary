@@ -254,7 +254,7 @@ const EmployeeCard = ({ employee, onClick, selected }) => {
 
 const Employees = () => {
     const { showToast } = useToast();
-    const { employees, saveEmployees, updateEmployee, deleteEmployee } = useWorkforce();
+    const { employees, addEmployee, updateEmployee, deleteEmployee } = useWorkforce();
     const [searchTerm, setSearchTerm] = useState('');
     const [selectedEmployeeId, setSelectedEmployeeId] = useState('');
     const [isFormOpen, setIsFormOpen] = useState(false);
@@ -771,16 +771,12 @@ if (Object.keys(errors).length) {
         delete employeeRecord._id;
         delete employeeRecord.__v;
 
-        const nextEmployees = previousEmployeeId
-            ? employees.map(employee => String(employee.id) === previousEmployeeId ? { ...employee, ...employeeRecord } : employee)
-            : [...employees, employeeRecord];
-
         try {
             setSaving(true);
-            if (previousEmployeeId && employeeId !== previousEmployeeId) {
+            if (previousEmployeeId) {
                 await updateEmployee(previousEmployeeId, employeeRecord);
             } else {
-                await saveEmployees(nextEmployees);
+                await addEmployee(employeeRecord);
             }
 
             const filesToUpload = Object.entries(pendingAssets);

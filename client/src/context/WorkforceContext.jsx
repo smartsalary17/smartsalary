@@ -536,6 +536,32 @@ export const WorkforceProvider = ({ children }) => {
     }
   };
 
+  const addEmployee = async (employee) => {
+    const employeeId = String(employee?.id || "").trim();
+    if (!employeeId) {
+      throw new Error("Employee ID is required.");
+    }
+
+    try {
+      const response = await axios.post(
+        `${API_BASE}/api/employees/${encodeURIComponent(employeeId)}`,
+        employee,
+      );
+      const savedEmployee = response.data.employee;
+      setEmployees((current) => [
+        ...current.filter(
+          (item) => String(item.id) !== String(savedEmployee.id),
+        ),
+        savedEmployee,
+      ]);
+      clearPendingSync();
+      return savedEmployee;
+    } catch (error) {
+      captureSyncError(error, "Unable to add employee right now.");
+      throw error;
+    }
+  };
+
   const saveAttendanceRecord = async (record) => {
     const previousAttendance = attendance;
     const nextAttendance = mergeAttendanceRecord(previousAttendance, record);
@@ -655,6 +681,7 @@ export const WorkforceProvider = ({ children }) => {
     hasPendingSync,
     refreshData,
     saveEmployees,
+    addEmployee,
     updateEmployee,
     deleteEmployee,
     saveAttendanceRecord,

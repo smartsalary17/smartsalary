@@ -173,6 +173,58 @@ router.post('/sync', async (req, res, next) => {
     } catch (e) { next(e); }
 });
 
+router.post('/:id', async (req, res, next) => {
+    try {
+        const id = String(req.params.id || '').trim();
+        if (!id) {
+            return res.status(400).json({ error: 'Employee ID is required.' });
+        }
+
+        if (!shouldUseMockStore() && !(await ensurePersistentStore())) {
+            return await respondStorageUnavailable(res);
+        }
+
+        const employeeData = { ...req.body, id };
+        delete employeeData._id;
+        delete employeeData.__v;
+        delete employeeData.previousIds;
+
+        let employee;
+        if (shouldUseMockStore()) {
+            const existing = mockStore.mockEmployees.find(
+                item => String(item.id) === id
+            );
+            if (existing) {
+                return res.status(409).json({ error: 'Employee ID already exists.' });
+            }
+
+            employee = { ...employeeData };
+            mockStore.mockEmployees.push(employee);
+            mockStore.mockEmployees.sort((a, b) =>
+                String(a.id).localeCompare(String(b.id), undefined, {
+                    numeric: true,
+                    sensitivity: 'base'
+                })
+            );
+        } else {
+            const existing = await Employee.findOne({ id });
+            if (existing) {
+                return res.status(409).json({ error: 'Employee ID already exists.' });
+            }
+
+            employee = await Employee.create(employeeData);
+        }
+
+        req.app.get('io').emit('state_changed', { type: 'employees' });
+        res.status(201).json({ success: true, employee });
+    } catch (e) {
+        if (e.code === 11000) {
+            return res.status(409).json({ error: 'Employee ID already exists.' });
+        }
+        next(e);
+    }
+});
+
 router.get('/biometric-ids', async (req, res, next) => {
     try {
         const date = new Date();
