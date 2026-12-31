@@ -21,7 +21,7 @@ export const defaultRules = {
     { start: '05:00', end: '05:15' },
     { start: '05:15', end: '06:30' }
   ],
-  summaryDates: []
+  summaryDates: {}
 };
 
 export const useWorkforce = () => useContext(WorkforceContext);

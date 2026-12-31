@@ -75,51 +75,128 @@ const Reports = () => {
     const [search, setSearch] = useState('');
     const [dateSearch, setDateSearch] = useState('');
     
-    // Ported states from PdfSummaryReport
-    const [selectedSummaryDates, setSelectedSummaryDates] = useState(() => (
-        Array.isArray(rules.summaryDates) ? rules.summaryDates : []
-    ));
-    const [selectedSummaryEmployeeIds, setSelectedSummaryEmployeeIds] = useState([]);
-    const selectAllSummaryRef = useRef(null);
-    const initializedSummarySelection = useRef(false);
-    const summaryDateSaveVersion = useRef(0);
-    const [timeZones, setTimeZones] = useState(() => (
-        Array.isArray(rules.summaryTimeZones) && rules.summaryTimeZones.length === 3
-            ? rules.summaryTimeZones
-            : DEFAULT_TIME_ZONES
-    ));
-    const isFirstLoad = useRef(true);
+// Ported states from PdfSummaryReport
+const [selectedSummaryDates, setSelectedSummaryDates] = useState([]);
+const selectedSummaryDatesRef = useRef([]);
+const summaryDateSaveTimers = useRef(new Map());
+const pendingSummaryDatesSave = useRef(new Map());
+const summaryDateSaveVersions = useRef(new Map());
 
-    useEffect(() => {
-        if (Array.isArray(rules.summaryTimeZones) && rules.summaryTimeZones.length === 3) {
-            setTimeZones(rules.summaryTimeZones);
+const currentSummaryMonth = `${year}-${String(month).padStart(2, '0')}`;
+
+useEffect(() => {
+    if (pendingSummaryDatesSave.current.has(currentSummaryMonth)) {
+        return;
+    }
+
+    const saved = rules.summaryDates;
+    const dates = Array.isArray(saved)
+        ? saved.filter(date => date.startsWith(`${currentSummaryMonth}-`))
+        : (saved?.[currentSummaryMonth] || []);
+
+    selectedSummaryDatesRef.current = dates;
+    setSelectedSummaryDates(dates);
+}, [rules.summaryDates, currentSummaryMonth]);
+
+const [selectedSummaryEmployeeIds, setSelectedSummaryEmployeeIds] = useState([]);
+const selectAllSummaryRef = useRef(null);
+const initializedSummarySelection = useRef(false);
+
+const [timeZones, setTimeZones] = useState(() => (
+    Array.isArray(rules.summaryTimeZones) && rules.summaryTimeZones.length === 3
+        ? rules.summaryTimeZones
+        : DEFAULT_TIME_ZONES
+));
+
+const isFirstLoad = useRef(true);
+const reportFetchRequestId = useRef(0);
+
+useEffect(() => {
+    if (Array.isArray(rules.summaryTimeZones) && rules.summaryTimeZones.length === 3) {
+        setTimeZones(rules.summaryTimeZones);
+    }
+}, [rules.summaryTimeZones]);
+
+const toggleSummaryDate = (date) => {
+    const monthKey = date.slice(0, 7);
+    const currentDates = selectedSummaryDatesRef.current;
+
+    const nextDates = currentDates.includes(date)
+        ? currentDates.filter(item => item !== date)
+        : [...currentDates, date];
+
+    selectedSummaryDatesRef.current = nextDates;
+    setSelectedSummaryDates(nextDates);
+
+    const version = (summaryDateSaveVersions.current.get(monthKey) || 0) + 1;
+    summaryDateSaveVersions.current.set(monthKey, version);
+
+    const timers = summaryDateSaveTimers.current;
+
+    if (timers.has(monthKey)) {
+        clearTimeout(timers.get(monthKey));
+    }
+
+    pendingSummaryDatesSave.current.set(monthKey, {
+        dates: nextDates,
+        version
+    });
+
+timers.set(monthKey, setTimeout(async () => {
+    timers.delete(monthKey);
+
+    const pendingSave = pendingSummaryDatesSave.current.get(monthKey);
+
+    if (!pendingSave || pendingSave.version !== version) return;
+
+    try {
+        await saveSummaryDates(monthKey, nextDates);
+
+        if (summaryDateSaveVersions.current.get(monthKey) === version) {
+            pendingSummaryDatesSave.current.delete(monthKey);
         }
-    }, [rules.summaryTimeZones]);
+    } catch (error) {
+        if (summaryDateSaveVersions.current.get(monthKey) === version) {
+            const saved = rules.summaryDates;
+            const rollbackDates = Array.isArray(saved)
+                ? saved.filter(item => item.startsWith(`${monthKey}-`))
+                : (saved?.[monthKey] || []);
 
-    useEffect(() => {
-        if (Array.isArray(rules.summaryDates)) {
-            setSelectedSummaryDates(rules.summaryDates);
-        }
-    }, [rules.summaryDates]);
+            pendingSummaryDatesSave.current.delete(monthKey);
 
-    const toggleSummaryDate = async (date) => {
-        const saveVersion = ++summaryDateSaveVersion.current;
-        const nextDates = selectedSummaryDates.includes(date)
-            ? selectedSummaryDates.filter(selectedDate => selectedDate !== date)
-            : [...selectedSummaryDates, date];
-        setSelectedSummaryDates(nextDates);
-
-        try {
-            await saveSummaryDates(nextDates);
-        } catch (error) {
-            if (saveVersion === summaryDateSaveVersion.current) {
-                setSelectedSummaryDates(
-                    Array.isArray(rules.summaryDates) ? rules.summaryDates : []
-                );
+            if (currentSummaryMonth === monthKey) {
+                selectedSummaryDatesRef.current = rollbackDates;
+                setSelectedSummaryDates(rollbackDates);
             }
-            showToast(error.message || 'Unable to save selected summary dates.', 'error');
+
+            showToast(
+                error.message || 'Unable to save selected summary dates.',
+                'error'
+            );
         }
+    }
+}, 300));
+};
+
+useEffect(() => {
+    return () => {
+        const timers = summaryDateSaveTimers.current;
+        const pending = pendingSummaryDatesSave.current;
+
+        for (const [monthKey, timer] of timers.entries()) {
+            clearTimeout(timer);
+
+            const save = pending.get(monthKey);
+            if (save) {
+                saveSummaryDates(monthKey, save.dates).catch(() => {});
+            }
+        }
+
+        timers.clear();
+        pending.clear();
     };
+}, []);
+
 
     const updateTimeZone = async (zoneIndex, field, value) => {
         const nextTimeZones = timeZones.map((zone, index) => (
@@ -157,64 +234,107 @@ const Reports = () => {
 
     const [allWhatsappNames, setAllWhatsappNames] = useState([]); // 👈 Add state for names
 
-    useEffect(() => {
-        const fetchData = async () => {
-            setLoading(true);
-            try {
-                const token = localStorage.getItem('wf_auth_token');
-                const headers = token ? { Authorization: 'Bearer ' + token } : {};
-                const prefix = year + '-' + String(month).padStart(2, '0') + '-';
+useEffect(() => {
+    const requestId = ++reportFetchRequestId.current;
 
-                // Fetch employees first
-                let currentEmployees = employees;
-                if (currentEmployees.length === 0) {
-                    const empRes = await fetch(API_BASE + '/api/employees', { headers }).then(r => r.json());
-                    currentEmployees = Array.isArray(empRes) ? empRes : [];
-                    setEmployees(currentEmployees);
+    const fetchData = async () => {
+        setLoading(true);
+
+        try {
+            const token = localStorage.getItem('wf_auth_token');
+            const headers = token ? { Authorization: 'Bearer ' + token } : {};
+            const prefix = year + '-' + String(month).padStart(2, '0') + '-';
+
+            let currentEmployees = employees;
+
+            if (currentEmployees.length === 0) {
+                const empResponse = await fetch(API_BASE + '/api/employees', { headers });
+                if (!empResponse.ok) throw new Error('Unable to fetch employees.');
+
+                const empRes = await empResponse.json();
+                if (requestId !== reportFetchRequestId.current) return;
+
+                currentEmployees = Array.isArray(empRes) ? empRes : [];
+                setEmployees(currentEmployees);
+            }
+
+            if (source === 'whatsapp') {
+                const [attResponse, penResponse] = await Promise.all([
+                    fetch(API_BASE + '/api/attendance-report?month=' + month + '&year=' + year, { headers }),
+                    fetch(API_BASE + '/api/penalty-report?month=' + month + '&year=' + year, { headers })
+                ]);
+
+                if (!attResponse.ok || !penResponse.ok) {
+                    throw new Error('Unable to fetch report data.');
                 }
 
-                if (source === 'whatsapp') {
-                    const [att, pen] = await Promise.all([
-                        fetch(API_BASE + '/api/attendance-report?month=' + month + '&year=' + year, { headers }).then(r => r.json()),
-                        fetch(API_BASE + '/api/penalty-report?month=' + month + '&year=' + year, { headers }).then(r => r.json())
-                    ]);
-                    
-                    const whatsapp = att.records || [];
-                    setAllWhatsappNames(att.distinctNames || []);
+                const [att, pen] = await Promise.all([
+                    attResponse.json(),
+                    penResponse.json()
+                ]);
 
-                    if (isFirstLoad.current && att.availableMonths && att.availableMonths.length > 0 && whatsapp.length === 0) {
-                        const latest = att.availableMonths[0];
-                        const [latestYear, latestMonth] = latest.split('-');
-                        if (parseInt(latestYear) !== year || parseInt(latestMonth) !== month) {
-                            isFirstLoad.current = false;
-                            setMonth(parseInt(latestMonth));
-                            setYear(parseInt(latestYear));
-                            return;
-                        }
+                if (requestId !== reportFetchRequestId.current) return;
+
+                const whatsapp = att.records || [];
+                setAllWhatsappNames(att.distinctNames || []);
+
+                if (
+                    isFirstLoad.current &&
+                    att.availableMonths?.length > 0 &&
+                    whatsapp.length === 0
+                ) {
+                    const latest = att.availableMonths[0];
+                    const [latestYear, latestMonth] = latest.split('-');
+
+                    if (parseInt(latestYear) !== year || parseInt(latestMonth) !== month) {
+                        isFirstLoad.current = false;
+                        setMonth(parseInt(latestMonth));
+                        setYear(parseInt(latestYear));
+                        return;
                     }
-                    isFirstLoad.current = false;
-                    
-                    setAttRecords(whatsapp);
-                    setPenRecords(pen.records || []);
-                } else {
-                    const [attMap] = await Promise.all([
-                        fetch(API_BASE + `/api/attendance?month=${month}&year=${year}`, { headers }).then(r => r.json()),
-                    ]);
-                    // 👇 Use currentEmployees instead of employees to prevent race condition
-                    const biometric = transformBiometric(attMap, currentEmployees).filter(r => r.date.startsWith(prefix));
-                    setAttRecords(biometric);
-                    setPenRecords([]);
                 }
-            } catch (err) { console.error(err); }
-            finally { setLoading(false); }
-        };
-        fetchData();
 
-        window.addEventListener('name-mappings-updated', fetchData);
-        return () => {
-            window.removeEventListener('name-mappings-updated', fetchData);
-        };
-    }, [month, year, source, employees.length]);
+                isFirstLoad.current = false;
+                setAttRecords(whatsapp);
+                setPenRecords(pen.records || []);
+            } else {
+                const response = await fetch(
+                    API_BASE + `/api/attendance?month=${month}&year=${year}`,
+                    { headers }
+                );
+
+                if (!response.ok) throw new Error('Unable to fetch attendance.');
+
+                const attMap = await response.json();
+
+                if (requestId !== reportFetchRequestId.current) return;
+
+                const biometric = transformBiometric(attMap, currentEmployees)
+                    .filter(record => record.date.startsWith(prefix));
+
+                setAttRecords(biometric);
+                setPenRecords([]);
+            }
+        } catch (error) {
+            if (requestId === reportFetchRequestId.current) {
+                console.error(error);
+            }
+        } finally {
+            if (requestId === reportFetchRequestId.current) {
+                setLoading(false);
+            }
+        }
+    };
+
+    fetchData();
+
+    window.addEventListener('name-mappings-updated', fetchData);
+
+    return () => {
+        reportFetchRequestId.current++;
+        window.removeEventListener('name-mappings-updated', fetchData);
+    };
+}, [month, year, source, employees.length]);
 
     const allDates = useMemo(() => Array.from(new Set(attRecords.map(r => r.date))).sort().reverse(), [attRecords]);
     // 👇 2. Calculate Max Date based on source
