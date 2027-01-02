@@ -841,7 +841,7 @@ useEffect(() => {
 
                         {selectedSummaryDates.length > 0 && (
                             <div className="summary-print-box" style={{ gridColumn: '1 / -1', padding: '2rem', borderRadius: '12px', overflowX: 'auto' }}>
-                                <h2 style={{ textAlign: 'center', marginBottom: '0.5rem', fontSize: '1.5rem', fontWeight: 700, color: 'var(--text-primary)' }}>Attendance Summary</h2>
+                                <h2 style={{ textAlign: 'center', marginBottom: '0.5rem', fontSize: '1.5rem', fontWeight: 700, color: 'var(--text-primary)' }}>Morning Batch Attendance</h2>
                                 <div style={{ textAlign: 'center', marginBottom: '1.5rem', color: 'var(--text-secondary)', fontSize: '0.85rem' }}>
                                     <strong>Selected Dates: </strong>
                                     {selectedSummaryDates.length > 0 
@@ -864,9 +864,9 @@ useEffect(() => {
                                             <th style={{ padding: '0.5rem', border: '1px solid var(--border-color)' }}>S.No</th>
                                             <th style={{ padding: '0.5rem', border: '1px solid var(--border-color)' }}>Emp ID</th>
                                             <th style={{ padding: '0.5rem', border: '1px solid var(--border-color)' }}>Name</th>
-                                            <th style={{ padding: '0.5rem', border: '1px solid var(--border-color)', textAlign: 'center' }}>{timeZones[0].start}</th>
-                                            <th style={{ padding: '0.5rem', border: '1px solid var(--border-color)', textAlign: 'center' }}>{timeZones[1].start}</th>
-                                            <th style={{ padding: '0.5rem', border: '1px solid var(--border-color)', textAlign: 'center' }}>{timeZones[2].start}</th>
+                                            <th style={{ padding: '0.5rem', border: '1px solid var(--border-color)', textAlign: 'center' }}>Zone 1: {timeZones[0].start} - {timeZones[0].end}</th>
+                                            <th style={{ padding: '0.5rem', border: '1px solid var(--border-color)', textAlign: 'center' }}>Zone 2: {timeZones[1].start} - {timeZones[1].end}</th>
+                                            <th style={{ padding: '0.5rem', border: '1px solid var(--border-color)', textAlign: 'center' }}>Zone 3: {timeZones[2].start} - {timeZones[2].end}</th>
                                         </tr>
                                     </thead>
                                     <tbody>
