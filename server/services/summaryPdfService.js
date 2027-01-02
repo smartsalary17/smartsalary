@@ -119,7 +119,7 @@ const generateSummaryPdf = async ({
     }
 
     const prefix = `${year}-${String(month).padStart(2, '0')}-`;
-    const selectedDates = [...new Set(dates)];
+    const selectedDates = [...new Set(dates)].sort();
 
     const isValidDate = date => {
         if (typeof date !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(date)) {
@@ -142,7 +142,7 @@ const generateSummaryPdf = async ({
         fail('Exactly three time zones are required.');
     }
 
-    const zones = timeZones.map(zone => {
+    const zones = timeZones.map((zone, index) => {
         const start = parseTime(zone?.start);
         const end = parseTime(zone?.end);
 
@@ -153,7 +153,7 @@ const generateSummaryPdf = async ({
         return {
             start,
             end,
-            label: formatSummaryTime(zone.start)
+            label: `Zone ${index + 1}\n${formatSummaryTime(zone.start)}\n- ${formatSummaryTime(zone.end)}`
         };
     });
 
@@ -292,7 +292,7 @@ const generateSummaryPdf = async ({
     doc.setFont('helvetica', 'bold');
     doc.setFontSize(18);
     doc.setTextColor(31, 41, 55);
-    doc.text('ATTENDANCE SUMMARY', pageWidth / 2, 17, {
+    doc.text('MORNING BATCH ATTENDANCE', pageWidth / 2, 17, {
         align: 'center'
     });
 
@@ -340,7 +340,15 @@ const generateSummaryPdf = async ({
     doc.setFont('helvetica', 'normal');
     doc.setFontSize(9);
     doc.setTextColor(31, 41, 55);
-    doc.text(`Month: ${MONTHS[month - 1]} ${year}`, margin, sectionTop + 3);
+
+    const dateText = `Month: ${MONTHS[month - 1]} ${year} (Dates: ${selectedDates
+        .map(date => date.slice(-2))
+        .join(', ')})`;
+    const dateLines = doc.splitTextToSize(dateText, contentWidth);
+
+    doc.text(dateLines, margin, sectionTop + 3);
+
+    const tableStartY = sectionTop + 3 + dateLines.length * 4 + 3;
 
     const body = rows.map((row, index) => [
         index + 1,
@@ -359,7 +367,7 @@ const generateSummaryPdf = async ({
     ]);
 
     autoTable(doc, {
-        startY: sectionTop + 6,
+        startY: tableStartY,
         head: [[
             'S.No',
             'Emp ID',
@@ -375,7 +383,7 @@ const generateSummaryPdf = async ({
         },
         styles: {
             font: 'helvetica',
-            fontSize: 8,
+            fontSize: 7,
             cellPadding: 2.2,
             lineColor: [203, 213, 225],
             lineWidth: 0.2,
@@ -385,7 +393,9 @@ const generateSummaryPdf = async ({
             fillColor: [45, 54, 64],
             textColor: [255, 255, 255],
             fontStyle: 'bold',
-            halign: 'center'
+            fontSize: 6.5,
+            halign: 'center',
+            valign: 'middle'
         },
         bodyStyles: {
             fillColor: [255, 255, 255]
@@ -397,10 +407,10 @@ const generateSummaryPdf = async ({
             0: { cellWidth: 12, halign: 'center' },
             1: { cellWidth: 22, halign: 'center' },
             2: { cellWidth: 'auto' },
-            3: { cellWidth: 22, halign: 'center' },
-            4: { cellWidth: 22, halign: 'center' },
-            5: { cellWidth: 22, halign: 'center' },
-            6: { cellWidth: 22, halign: 'center' }
+            3: { cellWidth: 26, halign: 'center', valign: 'middle' },
+            4: { cellWidth: 26, halign: 'center', valign: 'middle' },
+            5: { cellWidth: 26, halign: 'center', valign: 'middle' },
+            6: { cellWidth: 22, halign: 'center', valign: 'middle' }
         },
         didParseCell: data => {
             if (
@@ -414,7 +424,7 @@ const generateSummaryPdf = async ({
     });
 
     const buffer = Buffer.from(doc.output('arraybuffer'));
-    const filename = `Summary_${year}_${String(month).padStart(2, '0')}.pdf`;
+    const filename = `Morning_Batch_Attendance_${year}_${String(month).padStart(2, '0')}.pdf`;
 
     return { buffer, filename };
 };
